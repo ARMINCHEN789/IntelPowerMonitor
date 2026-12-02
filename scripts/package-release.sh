@@ -127,8 +127,10 @@ echo "[release] binaries archive: $(du -h "$BIN_ZIP" | awk '{print $1}')"
 cat <<'EOF'
 # IntelPowerMonitor 0.1.0
 
-Intel 12th Gen -> Panther Lake / Wildcat Lake CPU power & energy monitor for
-macOS (Hackintosh / OpenCore, x86_64). Initial release.
+Real-time monitoring of Intel CPU power, load, frequency and temperature, and
+power information for laptops and desktops. Intel 12th Gen Core -> Panther Lake /
+Wildcat Lake client CPUs on macOS (Hackintosh / OpenCore, x86_64). Initial
+release. Server / Xeon platforms are NOT supported in 0.1.0.
 
 ## What's in this release
 
@@ -182,6 +184,10 @@ rejected there. See `docs/BUILD_INSTALL.md` for the full procedure and rollback.
 - Client CPUs (12th Gen -> WCL) have **no DRAM RAPL domain**; it is reported
   N/A rather than faked. Platform energy comes from SYS/PLATFORM `0x64D`.
   TPMI RAPL is server-only in Intel PCM; all client generations use MSR RAPL.
+- Server / Xeon CPUs are not supported: the CPU table and the kext's
+  isClientModel() whitelist contain only the 13 client CPUIDs above, and the
+  driver refuses every MSR read on an unknown CPUID. Server-only TPMI RAPL and
+  DRAM RAPL domains are not implemented. Supported machines: laptops / desktops.
 - Per-core MSRs rely on macOS thread affinity hints, which are not a hard
   binding. Package-level registers are unaffected.
 - The `intel` wordmark in the App icon is a hand-drawn homage, not an official

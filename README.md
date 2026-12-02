@@ -1,5 +1,10 @@
 # IntelPowerMonitor 0.1.0
 
+> **项目简介**：实时监控基于 Intel 各平台 CPU 的功耗、负载、频率、温度等情况 ·
+> 评估笔记本电脑、台式机上的电源信息。
+> 当前版本覆盖 Intel 第 12 代 Core（Alder Lake）→ 最新一代（Panther Lake / Wildcat Lake）
+> **客户端** CPU，**暂不支持服务器 / Xeon 平台**。
+
 面向 **Intel 第 12 代 Core（Alder Lake）→ 最新一代（Panther Lake / Wildcat Lake）** 客户端 CPU 的
 **精细电源 / 能耗实时监控工具**：一个 IOKit 内核驱动、一个 C++ 核心库、一个命令行工具和一个 macOS
 SwiftUI 实时 App。
@@ -167,6 +172,11 @@ App 里对应「电源控制」卡片，开启前弹二次确认。**写 PL1/PL2
 
 ## 已知限制（如实列出）
 
+- **不支持服务器 CPU**：CPU 表（`src/cpu_db.cpp`）与驱动白名单 `isClientModel()` 只收录 13 个
+  客户端 CPUID（`06_97H`～`06_D5H`），全部是 Desktop / Mobile 段；Xeon / 服务器平台的 CPUID
+  不在表中，驱动会**直接拒绝任何 MSR 读取**（防止读不存在的寄存器触发 #GP 崩内核）。服务器专用的
+  TPMI RAPL 接口与 DRAM RAPL 域同样未实现。因此 0.1.0 的适用范围是**笔记本电脑与台式机**，
+  简介中不再包含「服务器」。
 - **内核读 MSR 不是容错的**：`rdmsr64` 读不存在的 MSR 会 #GP 崩内核。驱动因此做了
   root 校验 + MSR 白名单 + CPU 代际门控 + HWP 检测；**未收录的 CPUID 一律拒绝读**。
   新 CPU 发布后需同时把型号加进 `src/cpu_db.cpp` 与 `isClientModel()`。
