@@ -5,6 +5,26 @@
 > 当前版本覆盖 Intel 第 12 代 Core（Alder Lake）→ 最新一代（Panther Lake / Wildcat Lake）
 > **客户端** CPU（笔记本 / 台式机）；Xeon 等数据中心 CPU 不在支持范围。
 
+## 界面预览
+
+> 截图取自本机 ROG Zephyrus M16 / i7-12700H（Alder Lake, macOS）。标红「模拟数据」的帧是
+> `demo` 后端，数值仅用于展示解码链路与界面，不代表真机 MSR 读数；真机读数需 root + kext。
+
+![能耗域、功率限制、C-state 与混合架构拓扑](screenshots/01-energy-domains.png)
+
+*图 1 · RAPL 能耗域（PKG / PP0 / PP1 / SYS）、PL1 / PL2 功率限制、C-state 驻留率、
+混合架构 P/E 核拓扑、限频原因，以及默认关闭的电源控制（写 MSR）。*
+
+![实时曲线与指标卡](screenshots/02-live-charts.png)
+
+*图 2 · 实时曲线：封装功耗、频率、温度、封装 C6 驻留，配合顶部四个指标卡与 CPU 信息。*
+
+![关于页](screenshots/03-about.png)
+
+*图 3 · 「关于」页：架构组成、数据来源与重要说明。*
+
+---
+
 面向 **Intel 第 12 代 Core（Alder Lake）→ 最新一代（Panther Lake / Wildcat Lake）** 客户端 CPU 的
 **精细电源 / 能耗实时监控工具**：一个 IOKit 内核驱动、一个 C++ 核心库、一个命令行工具和一个 macOS
 SwiftUI 实时 App。

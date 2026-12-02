@@ -25,7 +25,7 @@ BIN_ZIP="$DIST/IntelPowerMonitor-$VER-macos-x86_64.zip"
 NOTES="$DIST/RELEASE_NOTES.md"
 
 SRC_ITEMS=(README.md CHANGELOG.md LICENSE VERSION Makefile CMakeLists.txt
-           .gitignore include src driver app scripts docs)
+           .gitignore include src driver app scripts docs screenshots .github)
 
 fail() { echo "[release] FATAL: $*" >&2; exit 1; }
 
@@ -131,6 +131,18 @@ Real-time monitoring of Intel CPU power, load, frequency and temperature, and
 power information for laptops and desktops. Intel 12th Gen Core -> Panther Lake /
 Wildcat Lake client CPUs on macOS (Hackintosh / OpenCore, x86_64). Initial
 release. Xeon / data-center CPUs are NOT supported in 0.1.0.
+
+## Screenshots
+
+Captured on a ROG Zephyrus M16 / i7-12700H (Alder Lake, macOS). Frames marked
+"SIMULATED DATA" use the demo backend; those numbers exercise the decode path
+and are not real MSR readings (real readings need root + the kext).
+
+![Energy domains, PL limits, C-states, topology and throttle reasons](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/01-energy-domains.png)
+
+![Live charts: package power, frequency, temperature, C6 residency](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/02-live-charts.png)
+
+![About: architecture, data sources and notes](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/03-about.png)
 
 ## What's in this release
 
