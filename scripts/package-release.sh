@@ -130,7 +130,7 @@ cat <<'EOF'
 Real-time monitoring of Intel CPU power, load, frequency and temperature, and
 power information for laptops and desktops. Intel 12th Gen Core -> Panther Lake /
 Wildcat Lake client CPUs on macOS (Hackintosh / OpenCore, x86_64). Initial
-release. Server / Xeon platforms are NOT supported in 0.1.0.
+release. Xeon / data-center CPUs are NOT supported in 0.1.0.
 
 ## What's in this release
 

@@ -3,7 +3,7 @@
 > **项目简介**：实时监控基于 Intel 各平台 CPU 的功耗、负载、频率、温度等情况 ·
 > 评估笔记本电脑、台式机上的电源信息。
 > 当前版本覆盖 Intel 第 12 代 Core（Alder Lake）→ 最新一代（Panther Lake / Wildcat Lake）
-> **客户端** CPU，**暂不支持服务器 / Xeon 平台**。
+> **客户端** CPU（笔记本 / 台式机）；Xeon 等数据中心 CPU 不在支持范围。
 
 面向 **Intel 第 12 代 Core（Alder Lake）→ 最新一代（Panther Lake / Wildcat Lake）** 客户端 CPU 的
 **精细电源 / 能耗实时监控工具**：一个 IOKit 内核驱动、一个 C++ 核心库、一个命令行工具和一个 macOS
