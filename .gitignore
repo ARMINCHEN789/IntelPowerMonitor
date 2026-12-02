@@ -1,0 +1,38 @@
+# ---------------------------------------------------------------------------
+# IntelPowerMonitor - repository hygiene
+#
+# CRITICAL: OpenCore config.plist backups contain SMBIOS serial numbers,
+# SystemUUID, MLB/ROM and boot-args. They must NEVER be committed or shipped.
+# ---------------------------------------------------------------------------
+
+# Local EFI / config backups (SENSITIVE - never publish)
+/backup/
+config.plist.efi-*
+*.plist.pre-*
+*.plist.post-*
+efi-kexts-*.txt
+*config.plist.efi-*
+
+# Build & release artifacts (shipped via GitHub Releases, not tracked in git)
+/build/
+/dist/
+*.o
+*.a
+
+# macOS metadata
+.DS_Store
+**/.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Editor / tooling scratch
+*.swp
+*~
+.vscode/
+.idea/
+.workbuddy/
+
+# Bundles accidentally placed at the repository root
+/*.kext/
+/*.app/

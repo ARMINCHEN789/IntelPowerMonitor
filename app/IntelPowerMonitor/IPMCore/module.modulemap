@@ -1,0 +1,6 @@
+// Exposes the public C ABI (include/ipm.h) to Swift without an ObjC bridge.
+// Header path is relative to this modulemap: ../../.. = repository root.
+module IPMCore [system] {
+    header "../../../include/ipm.h"
+    export *
+}
