@@ -5,6 +5,13 @@
 > 当前版本覆盖 Intel 第 12 代 Core（Alder Lake）→ 最新一代（Panther Lake / Wildcat Lake）
 > **客户端** CPU（笔记本 / 台式机）；Xeon 等数据中心 CPU 不在支持范围。
 
+| 能耗域与功率限制 | 实时曲线 | 关于页 |
+|:---:|:---:|:---:|
+| [![能耗域、PL、C-state 与拓扑](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/01-energy-domains.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/01-energy-domains.png) | [![实时曲线与指标卡](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/02-live-charts.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/02-live-charts.png) | [![关于页](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/03-about.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/03-about.png) |
+
+*界面速览（点击看原图）· 截图取自本机 ROG Zephyrus M16 / i7-12700H（Alder Lake, macOS）；
+标红「模拟数据」的帧为 `demo` 后端，数值仅用于展示解码链路与界面，不代表真机 MSR 读数。*
+
 ## 界面预览
 
 > 截图取自本机 ROG Zephyrus M16 / i7-12700H（Alder Lake, macOS）。标红「模拟数据」的帧是
