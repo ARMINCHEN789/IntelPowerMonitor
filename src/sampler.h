@@ -26,6 +26,10 @@ public:
     bool open(std::string *err);
     bool sample(ipm_sample *out, std::string *err);
     void fillInfo(ipm_cpu_info *info);
+    // CPUID + sysctl only: identifies the CPU without touching any MSR, so the
+    // UI can show what machine it is running on even when the driver cannot be
+    // opened (no root, kext missing, ...).
+    void probeIdentity();
     void setInterval(uint32_t ms) { intervalMs_ = ms; }
     const char *name() const { return access_ ? access_->name() : "none"; }
 
@@ -53,6 +57,7 @@ private:
 
     MsrAccess *access_ = nullptr;
     HostInfo   host_;
+    bool       hostProbed_ = false;
     RaplUnits  units_;
     double     tjmax_ = msr::DEFAULT_TJMAX_C;
     uint32_t   intervalMs_ = 250;

@@ -81,15 +81,23 @@ sample():
 `valid` 位图让 UI 把真正不可用的域显示为 `N/A`（例如客户端 DRAM RAPL），
 而不是填 0 冒充数据。
 
-### 后端回退（AUTO）
+### 后端选择（0.1.1）
 
 ```
-kext  → 失败原因 "kext: ..." 记录
-PCM   → 失败原因 "pcm: ..." 记录
-demo  → 成功，statusNote 注明 "fallback: SIMULATED demo backend"
+auto  → kext（真实 MSR）→ PCM（HTTP）
+        两者都失败 → 返回错误，不创建任何模拟数据源
+demo  → 仅在用户显式选择时创建，或测试脚本设置 IPM_FORCE_BACKEND=demo
 ```
 
-每次回退原因都进 `status`，App 状态栏和 CLI `--info` 会显示，避免用户把模拟数据当真机读数。
+失败原因都进 `status` / `ipm_last_error`，App 据此提示输入管理员密码重新启动，
+不会再静默把模拟数据当成实时读数。
+
+### 语言包（0.1.1）
+
+- `Localization.swift`：语言枚举、`LText`、键集合一致性校验。
+- `LanguagePack+Chinese.swift`：简体中文 150 条。
+- `LanguagePack+English.swift`：英文 150 条。
+- 两包互不合并、互不回退；切换后状态与错误横幅通过 `LText` 重新解析，立即更新。
 
 ## 3. App（SwiftUI）
 
@@ -98,9 +106,18 @@ demo  → 成功，statusNote 注明 "fallback: SIMULATED demo backend"
   `DispatchSourceTimer` 在专用队列采样，结果回主线程更新 `@Published`。
   提供 CSV 导出（`NSSavePanel`）、后端/间隔切换、写入控制、CPU 表 JSON。
 - `Charts.swift`：自己画的 `Path` 折线图 + 渐变填充，不依赖 macOS 13 的 Charts 框架，
-  因此部署目标是 **macOS 12.0**。
-- `ContentView.swift`：仪表卡、4 条实时曲线（功率/频率/温度/C6）、5 个 RAPL 域卡片、
-  PL1/PL2/TDP、混合架构拓扑、C-state 驻留条、限频原因、电源控制、CPU 支持表与关于面板。
+  因此部署目标是 **macOS 12.0**。`MultiLineChart` 支持多序列、左侧刻度、虚线参考线
+  （PL1 / 最高温度）与彩色圆点图例；`MetricCard` 是「标题 / 大数值 / 实时说明 /
+  最低·平均·最高」四行结构，`ChartCard` 带副标题、右上角数值胶囊和底部图例。
+- `ContentView.swift`：4 张仪表卡（封装功耗、核心频率、封装温度、利用率与能效）、
+  4 张多序列实时曲线（功耗变化 / CPU 频率 / 封装与核心温度 / CPU 利用率与能效）、
+  5 个 RAPL 域卡片、PL1/PL2/TDP、混合架构拓扑、C-state 驻留条、限频原因、
+  电源控制、底部真实状态栏与关于面板。
+  C0 活动率由封装 C2/C3/C6/C7 驻留率推算（`1 − Σ驻留`），界面明确标注「由 C-state 推算」
+  与「无 IPC 计数器」——本平台的 kext 后端不提供 IPC / 内存带宽计数器，不编造读数。
+- `CpuTableSheet.swift`：CPU 支持表。把 `ipm_cpu_table_json()` 解成 `Decodable` 结构，
+  用固定列宽渲染成真表格（斑马行、本机型号高亮、搜索、RAPL 域芯片、底部说明区），
+  支持整表复制 CSV/JSON。列宽集中在 `CpuCol`，表头与行共用，避免错位。
 
 无界面冒烟钩子：设置环境变量 `IPM_DEBUG_DUMP=1` 时，每个样本往 stdout 打一行，
 `scripts/verify.sh` 用它验证 App 采样循环确实在跑。

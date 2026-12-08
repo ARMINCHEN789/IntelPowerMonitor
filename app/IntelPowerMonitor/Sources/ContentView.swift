@@ -19,6 +19,7 @@ private struct WidthPrefKey: PreferenceKey {
 
 struct ContentView: View {
     @EnvironmentObject private var engine: MonitorEngine
+    @EnvironmentObject private var l10n: Localization
     @State private var showCpuTable = false
     @State private var showAbout = false
     @State private var contentWidth: CGFloat = 844
@@ -67,10 +68,14 @@ struct ContentView: View {
             Divider()
 
             if let err = engine.errorMessage {
-                Banner(text: err, color: .red, icon: "exclamationmark.triangle.fill")
+                Banner(text: err, detail: engine.errorDetail,
+                       color: .red, icon: "exclamationmark.triangle.fill")
+            }
+            if engine.needsElevation {
+                ElevationBanner()
             }
             if let note = engine.notice {
-                Banner(text: note, color: .orange, icon: "info.circle.fill")
+                Banner(text: note, detail: nil, color: .orange, icon: "info.circle.fill")
             }
 
             ScrollView {
@@ -103,53 +108,197 @@ struct ContentView: View {
             guard w === active else { return }
             applyWidth(w.contentRect(forFrameRect: w.frame).width - 36)
         }
-        .onAppear { if !engine.running { engine.start() } }
-        .sheet(isPresented: $showCpuTable) { CpuTableSheet() }
+        .onAppear {
+            if !engine.running { engine.start() }
+            dumpResolvedTextIfRequested()
+        }
+        .sheet(isPresented: $showCpuTable) {
+            CpuTableSheet(json: engine.cpuTableJSON,
+                          currentModel: String(format: "0x%02X", engine.cpu.model))
+        }
         .sheet(isPresented: $showAbout) { AboutSheet() }
+    }
+
+    /// Opt-in (IPM_DEBUG_UI=1) dump of the strings the window is about to
+    /// show, so banner/wording regressions can be checked without a GUI
+    /// session or a screenshot.
+    private func dumpResolvedTextIfRequested() {
+        guard ProcessInfo.processInfo.environment["IPM_DEBUG_UI"] == "1" else { return }
+        let fields: [(String, String)] = [
+            ("language", l10n.language.rawValue),
+            ("backend_pick", l10n.t(engine.backend == 0 ? LK.backendAuto
+                                    : engine.backend == 1 ? LK.backendKext
+                                    : engine.backend == 2 ? LK.backendPCM : LK.backendDemo)),
+            ("backend_display", l10n.t(engine.backendDisplay)),
+            ("status", l10n.t(engine.status)),
+            ("error", engine.errorMessage.map { l10n.t($0) } ?? "-"),
+            ("detail", engine.errorDetail ?? "-"),
+            ("elevation_offered", engine.needsElevation ? "yes" : "no"),
+            ("auto_elevating", engine.autoElevating ? "yes" : "no"),
+            ("elevation_title", l10n.t(LK.elevationTitle)),
+            ("cpu", engine.cpu.brand.isEmpty ? "-" : engine.cpu.brand),
+            ("cpu_ids", String(format: "family 0x%X model 0x%02X step %d · %uC/%uT",
+                               engine.cpu.family, engine.cpu.model,
+                               engine.cpu.stepping, engine.cpu.cores, engine.cpu.threads)),
+        ]
+        let line = fields.map { "\($0.0)=\($0.1)" }.joined(separator: " | ")
+        FileHandle.standardError.write(Data(("IPM_UI " + line + "\n").utf8))
     }
 
     // MARK: - top gauges
 
+    // MARK: - helpers for the reference-style dashboard
+
+    private func stats(_ key: KeyPath<Reading, Double>, digits: Int = 1) -> (String, String, String) {
+        let vals = series(key)
+        guard !vals.isEmpty else { return (fmt(0, digits), fmt(0, digits), fmt(0, digits)) }
+        let mn = vals.min() ?? 0
+        let mx = vals.max() ?? 0
+        let avg = vals.reduce(0, +) / Double(vals.count)
+        return (fmt(mn, digits), fmt(avg, digits), fmt(mx, digits))
+    }
+
+    private func rangeText(_ key: KeyPath<Reading, Double>, digits: Int = 1, unit: String) -> String {
+        let v = stats(key, digits: digits)
+        return l10n.t(LText(LK.metricRange, v.0, v.1, v.2, unit))
+    }
+
+    /// C0 activity is not a hardware counter on this platform. Derive it from
+    /// the package C-state residency counters (which ARE real MSR reads) and
+    /// say so in the UI instead of inventing an IPC / memory-bandwidth value.
+    private func activity(_ reading: Reading) -> Double {
+        let idle = min(1.0, reading.pkgC2 + reading.pkgC3 + reading.pkgC6 + reading.pkgC7)
+        return max(0, min(100, (1.0 - idle) * 100))
+    }
+    private var activitySeries: [Double] { engine.history.map { activity($0) } }
+    private func activityRange() -> String {
+        let vals = activitySeries
+        guard !vals.isEmpty else {
+            return l10n.t(LText(LK.metricRange, "0.0", "0.0", "0.0", "%"))
+        }
+        let mn = vals.min() ?? 0, mx = vals.max() ?? 0
+        let avg = vals.reduce(0, +) / Double(vals.count)
+        return l10n.t(LText(LK.metricRange, fmt(mn), fmt(avg), fmt(mx), "%"))
+    }
+
+    // MARK: - top gauges (reference layout)
+
     private var overviewCards: some View {
-        LazyVGrid(columns: overviewColumns, spacing: 12) {
-            MetricCard(title: "封装功耗 (PKG)", value: has(Dom.package) ? fmt(r?.packageW) : "N/A",
-                       unit: "W", subtitle: "RAPL PKG 域 · MSR 0x611", color: .orange)
-            MetricCard(title: "平台总功耗 (SYS)", value: has(Dom.system) ? fmt(r?.systemW) : "N/A",
-                       unit: "W", subtitle: "含内存 / 核显 / SoC · MSR 0x64D", color: .purple)
-            MetricCard(title: "封装温度", value: has(Dom.temp) ? fmt(r?.pkgTempC) : "N/A",
-                       unit: "°C", subtitle: has(Dom.temp) ? "TjMax \(fmt(r?.tjmaxC, 0)) °C" : "DTS 不可用",
-                       color: .red)
-            MetricCard(title: "有效频率", value: has(Dom.freq) ? fmt(r?.effGHz, 2) : "N/A",
-                       unit: "GHz", subtitle: "APERF/MPERF · 瞬时 \(fmt(r?.freqGHz, 2)) GHz",
-                       color: .blue)
+        let sampling = engine.running && r != nil
+        return LazyVGrid(columns: overviewColumns, spacing: 12) {
+            MetricCard(title: l10n.t(LK.metricPackageTitle),
+                       value: sampling && has(Dom.package) ? fmt(r?.packageW) : "—",
+                       unit: "W",
+                       detail: sampling && has(Dom.package)
+                            ? l10n.t(LText(LK.metricPackageDetail, fmt(r?.coresW), fmt(r?.graphicsW)))
+                            : l10n.t(LK.metricWaiting),
+                       range: rangeText(\.packageW, digits: 1, unit: "W"),
+                       color: .orange, dot: .orange)
+
+            MetricCard(title: l10n.t(LK.metricFreqTitle),
+                       value: sampling && has(Dom.freq) ? fmt(r?.effGHz, 2) : "—",
+                       unit: "GHz",
+                       detail: sampling && has(Dom.freq)
+                            ? l10n.t(LText(LK.metricFreqDetail, fmt(r?.pGHz, 2), fmt(r?.eGHz, 2)))
+                            : l10n.t(LK.metricWaiting),
+                       range: rangeText(\.effGHz, digits: 2, unit: "GHz"),
+                       color: .blue, dot: .blue)
+
+            MetricCard(title: l10n.t(LK.metricTempTitle),
+                       value: sampling && has(Dom.temp) ? fmt(r?.pkgTempC, 0) : "—",
+                       unit: "°C",
+                       detail: sampling && has(Dom.temp)
+                            ? l10n.t(LText(LK.metricTempDetail, fmt(r?.coreTempC, 0),
+                                           fmt(max(0, (r?.tjmaxC ?? 100) - (r?.pkgTempC ?? 0)), 0)))
+                            : l10n.t(LK.metricWaiting),
+                       range: rangeText(\.pkgTempC, digits: 0, unit: "°C"),
+                       color: .red, dot: .red)
+
+            MetricCard(title: l10n.t(LK.metricUtilTitle),
+                       value: sampling && has(Dom.cstate) ? fmt(activity(r!), 1) : "—",
+                       unit: "%",
+                       detail: sampling && has(Dom.cstate)
+                            ? l10n.t(LK.metricUtilDetail) : l10n.t(LK.metricWaiting),
+                       range: activityRange(),
+                       color: .green, dot: .green)
         }
     }
 
-    // MARK: - charts
+    // MARK: - charts (reference layout: subtitle + multi-series + legend)
 
     private var chartSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionTitle(text: "实时曲线", detail: "最近 \(engine.history.count) 个采样点 · 间隔 \(engine.intervalMs) ms")
+        let pl1 = r?.pl1W ?? 0
+        let pl2 = r?.pl2W ?? 0
+        let tjmax = max(r?.tjmaxC ?? 100, 100)
+        return VStack(alignment: .leading, spacing: 12) {
+            SectionTitle(text: l10n.t(LK.chartSection),
+                         detail: l10n.t(LText(LK.chartDetail, String(engine.history.count), String(engine.intervalMs))))
             LazyVGrid(columns: chartColumns, spacing: 12) {
-                ChartCard(title: "封装功耗", values: series(\.packageW),
+                ChartCard(title: l10n.t(LK.chartPackageTitle),
+                          subtitle: l10n.t(LK.chartPackageSubtitle),
                           current: has(Dom.package) ? fmt(r?.packageW) : "—", unit: "W",
-                          color: .orange,
-                          fixedMax: (r?.pl2W ?? 0) > 0 ? max(r!.pl2W * 1.15, 45) : nil,
-                          footnote: "PL1 \(fmt(r?.pl1W)) W / PL2 \(fmt(r?.pl2W)) W")
-                ChartCard(title: "频率", values: series(\.effGHz),
+                          tint: .orange,
+                          series: [
+                            ChartSeries(id: 0, values: series(\.packageW), color: .orange),
+                            ChartSeries(id: 1, values: series(\.coresW), color: .blue),
+                            ChartSeries(id: 2, values: series(\.graphicsW), color: .purple),
+                            ChartSeries(id: 3, values: series(\.dramW), color: .green)
+                          ],
+                          fixedMax: pl2 > 0 ? max(pl2 * 1.15, 45) : nil,
+                          refLine: pl1 > 0 ? ChartRefLine(value: pl1,
+                                                          label: l10n.t(LText(LK.chartRefPL1, fmt(pl1, 0))),
+                                                          color: .orange) : nil,
+                          axisDigits: 0, axisSuffix: "W",
+                          legend: [
+                            LegendItem(id: 0, label: l10n.t(LK.legendPackage), color: .orange),
+                            LegendItem(id: 1, label: l10n.t(LK.legendCores), color: .blue),
+                            LegendItem(id: 2, label: l10n.t(LK.legendGraphics), color: .purple),
+                            LegendItem(id: 3, label: l10n.t(LK.legendDRAM), color: .green)
+                          ])
+
+                ChartCard(title: l10n.t(LK.chartFreqTitle),
+                          subtitle: l10n.t(LK.chartFreqSubtitle),
                           current: has(Dom.freq) ? fmt(r?.effGHz, 2) : "—", unit: "GHz",
-                          color: .blue,
-                          footnote: "P 核 \(fmt(r?.pGHz, 2)) GHz · E 核 \(fmt(r?.eGHz, 2)) GHz",
-                          zeroBased: false)
-                ChartCard(title: "温度", values: series(\.pkgTempC),
-                          current: has(Dom.temp) ? fmt(r?.pkgTempC) : "—", unit: "°C",
-                          color: .red, fixedMax: max(r?.tjmaxC ?? 100, 100),
-                          footnote: "核心 \(fmt(r?.coreTempC)) °C · TjMax \(fmt(r?.tjmaxC, 0)) °C",
-                          zeroBased: false)
-                ChartCard(title: "封装 C6 驻留", values: series(\.pkgC6).map { $0 * 100 },
-                          current: has(Dom.cstate) ? fmt((r?.pkgC6 ?? 0) * 100) : "—", unit: "%",
-                          color: .teal, fixedMax: 100,
-                          footnote: "C2 \(fmt((r?.pkgC2 ?? 0) * 100))% · C7 \(fmt((r?.pkgC7 ?? 0) * 100))%")
+                          tint: .blue,
+                          series: [
+                            ChartSeries(id: 0, values: series(\.pGHz), color: .blue),
+                            ChartSeries(id: 1, values: series(\.eGHz), color: .teal),
+                            ChartSeries(id: 2, values: series(\.effGHz), color: .cyan),
+                            ChartSeries(id: 3, values: series(\.freqGHz), color: .orange)
+                          ],
+                          zeroBased: false, axisDigits: 1,
+                          legend: [
+                            LegendItem(id: 0, label: l10n.t(LK.legendP), color: .blue),
+                            LegendItem(id: 1, label: l10n.t(LK.legendE), color: .teal),
+                            LegendItem(id: 2, label: l10n.t(LK.legendAll), color: .cyan),
+                            LegendItem(id: 3, label: l10n.t(LK.legendPeak), color: .orange)
+                          ])
+
+                ChartCard(title: l10n.t(LK.chartTempTitle),
+                          subtitle: l10n.t(LText(LK.chartTempSubtitle, fmt(tjmax, 0))),
+                          current: has(Dom.temp) ? fmt(r?.pkgTempC, 0) : "—", unit: "°C",
+                          tint: .red,
+                          series: [
+                            ChartSeries(id: 0, values: series(\.pkgTempC), color: .red),
+                            ChartSeries(id: 1, values: series(\.coreTempC), color: .pink)
+                          ],
+                          fixedMax: tjmax, zeroBased: true,
+                          refLine: ChartRefLine(value: tjmax,
+                                                label: l10n.t(LText(LK.chartRefMaxTemp, fmt(tjmax, 0))),
+                                                color: .red),
+                          axisDigits: 0, axisSuffix: "°",
+                          legend: [
+                            LegendItem(id: 0, label: l10n.t(LK.legendPkgTemp), color: .red),
+                            LegendItem(id: 1, label: l10n.t(LK.legendCoreTemp), color: .pink)
+                          ])
+
+                ChartCard(title: l10n.t(LK.chartUtilTitle),
+                          subtitle: l10n.t(LK.chartUtilSubtitle),
+                          current: has(Dom.cstate) && r != nil ? fmt(activity(r!), 1) : "—", unit: "%",
+                          tint: .green,
+                          series: [ChartSeries(id: 0, values: activitySeries, color: .green)],
+                          fixedMax: 100, axisDigits: 0, axisSuffix: "%",
+                          legend: [LegendItem(id: 0, label: l10n.t(LK.legendUtil), color: .green)])
             }
         }
     }
@@ -158,18 +307,18 @@ struct ContentView: View {
 
     private var domainSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionTitle(text: "RAPL 能耗域", detail: "功率由 32 位回绕计数器差分得到，累计值为焦耳")
+            SectionTitle(text: l10n.t(LK.domainSection), detail: l10n.t(LK.domainDetail))
             LazyVGrid(columns: domainColumns, spacing: 12) {
-                DomainCard(title: "PKG 封装", watts: r?.packageW, joules: r?.packageJ,
+                DomainCard(title: l10n.t(LK.domainPackage), watts: r?.packageW, joules: r?.packageJ,
                            ok: has(Dom.package), color: .orange, msr: "0x611")
-                DomainCard(title: "PP0 核心", watts: r?.coresW, joules: r?.coresJ,
+                DomainCard(title: l10n.t(LK.domainCores), watts: r?.coresW, joules: r?.coresJ,
                            ok: has(Dom.cores), color: .blue, msr: "0x639")
-                DomainCard(title: "PP1 核显", watts: r?.graphicsW, joules: r?.graphicsJ,
+                DomainCard(title: l10n.t(LK.domainGraphics), watts: r?.graphicsW, joules: r?.graphicsJ,
                            ok: has(Dom.graphics), color: .green, msr: "0x641")
-                DomainCard(title: "SYS 平台", watts: r?.systemW, joules: r?.systemJ,
+                DomainCard(title: l10n.t(LK.domainSystem), watts: r?.systemW, joules: r?.systemJ,
                            ok: has(Dom.system), color: .purple, msr: "0x64D")
-                DomainCard(title: "DRAM 内存", watts: r?.dramW, joules: r?.dramJ,
-                           ok: has(Dom.dram), color: .gray, msr: "服务器平台专用")
+                DomainCard(title: l10n.t(LK.domainDRAM), watts: r?.dramW, joules: r?.dramJ,
+                           ok: has(Dom.dram), color: .gray, msr: l10n.t(LK.domainServerOnly))
             }
         }
     }
@@ -213,10 +362,24 @@ struct ContentView: View {
     }
 
     private var footerView: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("IntelPowerMonitor \(engine.version) · 数据来源：Intel PCM 202604 源码 (cpucounters.h / cpucounters.cpp)、Intel SDM Vol.3C/4、Intel Power Gadget / RAPL 参考资料")
+        let rd = r
+        let src = l10n.t(engine.backendDisplay)
+        let energy = rd.map { String(format: "%.2f", $0.packageJ) } ?? "—"
+        let dram = rd.map { fmt($0.dramW, 2) } ?? "—"
+        let c2 = rd.map { fmt($0.pkgC2 * 100, 0) } ?? "—"
+        let c3 = rd.map { fmt($0.pkgC3 * 100, 0) } ?? "—"
+        let c6 = rd.map { fmt($0.pkgC6 * 100, 0) } ?? "—"
+        let c7 = rd.map { fmt($0.pkgC7 * 100, 0) } ?? "—"
+        let cpuid = String(format: "%d:%d (0x%02X)",
+                           engine.cpu.family, engine.cpu.model, engine.cpu.model)
+        let tmax = rd.map { fmt($0.tjmaxC, 0) } ?? "—"
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(l10n.t(LText(LK.statusBar, src, energy, dram, c2, c3, c6, c7, cpuid, tmax)))
+                .font(.caption2.monospacedDigit()).foregroundColor(.secondary)
+                .lineLimit(2)
+            Text(l10n.t(LText(LK.footerVersion, engine.version)))
                 .font(.caption2).foregroundColor(.secondary)
-            Text("模拟后端仅用于验证解码链路；真实 MSR 读数需要 root + IntelPowerMSR.kext，或 Intel PCM 的 pcm-sensor-server。")
+            Text(l10n.t(LK.footerDemo))
                 .font(.caption2).foregroundColor(.secondary)
         }
         .padding(.bottom, 8)
@@ -227,6 +390,7 @@ struct ContentView: View {
 
 private struct ToolbarView: View {
     @EnvironmentObject private var engine: MonitorEngine
+    @EnvironmentObject private var l10n: Localization
     @Binding var showCpuTable: Bool
     @Binding var showAbout: Bool
 
@@ -234,29 +398,51 @@ private struct ToolbarView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("IntelPowerMonitor").font(.headline)
-                Text("Intel 12 代 → Panther Lake 电源精细监控").font(.caption2).foregroundColor(.secondary)
+                Text(l10n.t(LK.appTagline)).font(.caption2).foregroundColor(.secondary)
             }
 
             Spacer(minLength: 8)
 
-            Picker("后端", selection: $engine.backend) {
-                Text("自动").tag(0)
-                Text("内核驱动").tag(1)
-                Text("Intel PCM").tag(2)
-                Text("模拟数据").tag(3)
+            Menu {
+                ForEach(AppLanguage.allCases) { lang in
+                    Button {
+                        l10n.language = lang
+                    } label: {
+                        if lang == l10n.language {
+                            Label(lang.nativeName, systemImage: "checkmark")
+                        } else {
+                            Text(lang.nativeName)
+                        }
+                    }
+                }
+            } label: {
+                Label(l10n.language.nativeName, systemImage: "globe")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+
+            Picker(l10n.t(LK.backendLabel), selection: $engine.backend) {
+                Text(l10n.t(LK.backendAuto)).tag(0)
+                Text(l10n.t(LK.backendKext)).tag(1)
+                Text(l10n.t(LK.backendPCM)).tag(2)
+                // The simulated backend only appears when a test run forced it,
+                // so a normal launch offers live sources only.
+                if engine.demoForced {
+                    Text(l10n.t(LK.backendDemo)).tag(3)
+                }
             }
             .labelsHidden()
-            .frame(width: 132)
-            .onChange(of: engine.backend) { _ in engine.restart() }
+            .frame(width: 168)
+            .onChange(of: engine.backend) { _ in engine.start() }
 
             if engine.backend == 2 {
-                TextField("PCM endpoint", text: $engine.pcmEndpoint)
+                TextField(l10n.t(LK.backendEndpoint), text: $engine.pcmEndpoint)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 190)
-                    .onSubmit { engine.restart() }
+                    .onSubmit { engine.start() }
             }
 
-            Picker("间隔", selection: $engine.intervalMs) {
+            Picker(l10n.t(LK.intervalLabel), selection: $engine.intervalMs) {
                 Text("100 ms").tag(100)
                 Text("250 ms").tag(250)
                 Text("500 ms").tag(500)
@@ -269,15 +455,18 @@ private struct ToolbarView: View {
             Button {
                 engine.running ? engine.stop() : engine.start()
             } label: {
-                Label(engine.running ? "暂停" : "开始", systemImage: engine.running ? "pause.fill" : "play.fill")
+                Label(engine.running ? l10n.t(LK.buttonPause) : l10n.t(LK.buttonStart),
+                      systemImage: engine.running ? "pause.fill" : "play.fill")
             }
             .buttonStyle(.borderedProminent)
 
-            Button("导出 CSV") { engine.requestExport() }
+            Button(l10n.t(LK.buttonExportCSV)) {
+                engine.requestExport(title: l10n.t(LK.engineExportTitle))
+            }
+            .buttonStyle(.bordered)
+            Button(l10n.t(LK.buttonCPUSupport)) { showCpuTable = true }
                 .buttonStyle(.bordered)
-            Button("CPU 支持表") { showCpuTable = true }
-                .buttonStyle(.bordered)
-            Button("关于") { showAbout = true }
+            Button(l10n.t(LK.buttonAbout)) { showAbout = true }
                 .buttonStyle(.borderless)
         }
         .padding(.horizontal, 18)
@@ -286,21 +475,76 @@ private struct ToolbarView: View {
 }
 
 private struct Banner: View {
-    let text: String
+    let text: LText
+    /// Raw backend text, shown small and grey underneath when it adds
+    /// information the localized sentence cannot carry (which endpoints failed).
+    let detail: String?
     let color: Color
     let icon: String
     @EnvironmentObject private var engine: MonitorEngine
+    @EnvironmentObject private var l10n: Localization
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: icon).foregroundColor(color)
-            Text(text).font(.caption).lineLimit(2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(l10n.t(text)).font(.caption).lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail = detail, !detail.isEmpty {
+                    Text(l10n.t(LText(LK.errorDetail, detail)))
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.secondary)
+                        .lineLimit(4)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Spacer()
-            Button("关闭") { engine.errorMessage = nil; engine.notice = nil }
-                .buttonStyle(.borderless)
+            Button(l10n.t(LK.bannerClose)) {
+                engine.errorMessage = nil
+                engine.errorDetail = nil
+                engine.notice = nil
+            }
+            .buttonStyle(.borderless)
         }
         .padding(.horizontal, 18).padding(.vertical, 7)
         .background(color.opacity(0.10))
+    }
+}
+
+private struct ElevationBanner: View {
+    @EnvironmentObject private var engine: MonitorEngine
+    @EnvironmentObject private var l10n: Localization
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "lock.shield.fill").foregroundColor(.orange)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(l10n.t(LK.elevationTitle)).font(.caption.bold())
+                Text(l10n.t(LK.elevationMessage)).font(.caption2).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    if engine.autoElevating {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(l10n.t(LK.elevationAuto)).font(.caption2)
+                        }
+                    } else {
+                        Button(l10n.t(LK.elevationRestart)) {
+                            engine.relaunchWithAdministrator(language: l10n.language)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        Button(l10n.t(LK.elevationCancel)) { engine.needsElevation = false }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                    }
+                }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 18).padding(.vertical, 9)
+        .background(Color.orange.opacity(0.10))
     }
 }
 
@@ -308,32 +552,48 @@ private struct Banner: View {
 
 private struct CPUHeaderCard: View {
     @EnvironmentObject private var engine: MonitorEngine
+    @EnvironmentObject private var l10n: Localization
     private var c: CpuMeta { engine.cpu }
+
+    private var brandText: String {
+        if !c.brand.isEmpty { return c.brand }
+        // "Detecting…" would be a lie once the data source has already failed.
+        return l10n.t(engine.errorMessage == nil ? LK.cpuDetecting : LK.cpuUnavailable)
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(c.brand).font(.title2.bold()).lineLimit(1)
-                    if !c.tableKnown {
-                        Tag(text: "CPUID 未收录", color: .orange)
+                    Text(brandText)
+                        .font(.title2.bold()).lineLimit(1)
+                    if !c.tableKnown && !c.brand.isEmpty {
+                        Tag(text: l10n.t(LK.cpuTableUnknown), color: .orange)
                     }
-                    if c.hybrid { Tag(text: "混合架构 P/E", color: .blue) }
-                    if c.backend.contains("SIMULATED") {
-                        Tag(text: "模拟数据", color: .red)
+                    if c.hybrid { Tag(text: l10n.t(LK.cpuHybrid), color: .blue) }
+                    if engine.isSimulated {
+                        Tag(text: l10n.t(LK.cpuSimulated), color: .red)
                     }
                 }
                 Text("\(c.codename) · \(c.generation) · \(c.microarch)")
                     .font(.subheadline).foregroundColor(.secondary)
-                Text(engine.status).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                Text(l10n.t(engine.status)).font(.caption).foregroundColor(.secondary).lineLimit(2)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 3) {
-                Text("Family \(c.family) Model 0x\(String(format: "%02X", c.model)) Step \(c.stepping)")
+                Text(l10n.t(LText(LK.cpuFamily, String(c.family),
+                                  String(format: "%02X", c.model), String(c.stepping))))
                     .font(.caption.monospacedDigit())
-                Text("macOS 报告 \(c.cores) 物理核 / \(c.threads) 线程 · 基频 \(fmt(c.nominalMHz, 0)) MHz")
-                    .font(.caption.monospacedDigit())
-                Text("后端：\(c.backend)").font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                if c.cores > 0 {
+                    Text(l10n.t(LText(LK.cpuReport, String(c.cores), String(c.threads),
+                                      fmt(c.nominalMHz, 0))))
+                        .font(.caption.monospacedDigit())
+                } else {
+                    Text(l10n.t(LK.cpuReportUnavailable))
+                        .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                }
+                Text(l10n.t(engine.backendDisplay))
+                    .font(.caption2).foregroundColor(.secondary).lineLimit(1)
             }
         }
         .padding(14)
@@ -359,6 +619,7 @@ private struct DomainCard: View {
     let ok: Bool
     let color: Color
     let msr: String
+    @EnvironmentObject private var l10n: Localization
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -369,7 +630,8 @@ private struct DomainCard: View {
                     .monospacedDigit().foregroundColor(ok ? color : .secondary)
                 if ok { Text("W").font(.caption2).foregroundColor(.secondary) }
             }
-            Text(ok ? "\(fmt(joules ?? 0, 2)) J 累计" : "此平台不可用")
+            Text(ok ? l10n.t(LText(LK.domainJoules, fmt(joules ?? 0, 2)))
+                    : l10n.t(LK.domainUnavailable))
                 .font(.caption2).foregroundColor(.secondary)
             Text(msr).font(.caption2).foregroundColor(.secondary.opacity(0.7))
         }
@@ -382,24 +644,25 @@ private struct DomainCard: View {
 
 private struct PowerLimitsCard: View {
     @EnvironmentObject private var engine: MonitorEngine
+    @EnvironmentObject private var l10n: Localization
     private var r: Reading? { engine.latest }
     private var ok: Bool { (r?.valid ?? 0) & Dom.limits != 0 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: "功率限制 / PL1 · PL2", detail: "MSR 0x610 / 0x614")
+            SectionTitle(text: l10n.t(LK.limitsTitle), detail: l10n.t(LK.limitsDetail))
             HStack(spacing: 18) {
-                LimitValue(name: "PL1", watts: r?.pl1W, enabled: r?.pl1Enabled, ok: ok, color: .orange)
-                LimitValue(name: "PL2", watts: r?.pl2W, enabled: r?.pl2Enabled, ok: ok, color: .red)
-                LimitValue(name: "TDP", watts: r?.tdpW, enabled: nil, ok: ok, color: .blue)
-                LimitValue(name: "Max", watts: r?.maxW, enabled: nil, ok: ok, color: .purple)
+                LimitValue(name: l10n.t(LK.limitPL1), watts: r?.pl1W, enabled: r?.pl1Enabled, ok: ok, color: .orange)
+                LimitValue(name: l10n.t(LK.limitPL2), watts: r?.pl2W, enabled: r?.pl2Enabled, ok: ok, color: .red)
+                LimitValue(name: l10n.t(LK.limitTDP), watts: r?.tdpW, enabled: nil, ok: ok, color: .blue)
+                LimitValue(name: l10n.t(LK.limitMax), watts: r?.maxW, enabled: nil, ok: ok, color: .purple)
             }
             if ok, let r = r, r.maxW > 0 {
-                BarRow(label: "PL1 / Max", value: r.pl1W / r.maxW, color: .orange)
-                BarRow(label: "PL2 / Max", value: r.pl2W / r.maxW, color: .red)
-                BarRow(label: "当前 / PL2", value: r.packageW / max(r.pl2W, 1), color: .blue)
+                BarRow(label: l10n.t(LK.limitBarPL1Max), value: r.pl1W / r.maxW, color: .orange)
+                BarRow(label: l10n.t(LK.limitBarPL2Max), value: r.pl2W / r.maxW, color: .red)
+                BarRow(label: l10n.t(LK.limitBarCurrentPL2), value: r.packageW / max(r.pl2W, 1), color: .blue)
             }
-            Text("PL1/PL2 的使能位来自 MSR 0x610；锁定位 (bit 63) 置位后写入被忽略。")
+            Text(l10n.t(LK.limitsNote))
                 .font(.caption2).foregroundColor(.secondary)
         }
         .padding(14).background(CardBackground())
@@ -407,6 +670,7 @@ private struct PowerLimitsCard: View {
 }
 
 private struct LimitValue: View {
+    @EnvironmentObject private var l10n: Localization
     let name: String
     let watts: Double?
     let enabled: Bool?
@@ -419,7 +683,8 @@ private struct LimitValue: View {
                 .font(.system(size: 20, weight: .semibold, design: .rounded)).monospacedDigit()
                 .foregroundColor(color)
             if let e = enabled {
-                Text(e ? "已启用" : "未启用").font(.caption2).foregroundColor(e ? .green : .secondary)
+                Text(e ? l10n.t(LK.limitEnabled) : l10n.t(LK.limitDisabled))
+                    .font(.caption2).foregroundColor(e ? .green : .secondary)
             } else {
                 Text("W").font(.caption2).foregroundColor(.secondary)
             }
@@ -429,28 +694,28 @@ private struct LimitValue: View {
 
 private struct TopologyCard: View {
     @EnvironmentObject private var engine: MonitorEngine
+    @EnvironmentObject private var l10n: Localization
     private var r: Reading? { engine.latest }
     private var c: CpuMeta { engine.cpu }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: "混合架构拓扑", detail: "CPUID.1AH 核心类型 / CPUID.07H Hybrid")
+            SectionTitle(text: l10n.t(LK.topologyTitle), detail: l10n.t(LK.topologyDetail))
             HStack(spacing: 16) {
-                CoreCount(name: "P 线程 (0x40)", n: r?.pCores, color: .orange)
-                CoreCount(name: "E 线程 (0x20)", n: r?.eCores, color: .blue)
-                CoreCount(name: "LP-E 线程 (0x10)", n: r?.lpECores, color: .teal)
-                CoreCount(name: "逻辑线程", n: r?.threads, color: .purple)
+                CoreCount(name: l10n.t(LK.topologyPThreads), n: r?.pCores, color: .orange)
+                CoreCount(name: l10n.t(LK.topologyEThreads), n: r?.eCores, color: .blue)
+                CoreCount(name: l10n.t(LK.topologyLPThreads), n: r?.lpECores, color: .teal)
+                CoreCount(name: l10n.t(LK.topologyLogicalThreads), n: r?.threads, color: .purple)
             }
             if let r = r, r.pGHz > 0 || r.eGHz > 0 {
                 Divider()
                 HStack(spacing: 16) {
-                    Text("P 核均频 \(fmt(r.pGHz, 2)) GHz").font(.caption)
-                    Text("E 核均频 \(fmt(r.eGHz, 2)) GHz").font(.caption)
-                    Text("VID 电压 \(fmt(r.voltV, 4)) V").font(.caption)
+                    Text(l10n.t(LText(LK.topologyPAverage, fmt(r.pGHz, 2)))).font(.caption)
+                    Text(l10n.t(LText(LK.topologyEAverage, fmt(r.eGHz, 2)))).font(.caption)
+                    Text(l10n.t(LText(LK.topologyVID, fmt(r.voltV, 4)))).font(.caption)
                 }.foregroundColor(.secondary)
             }
-            Text("核心类型按 CPUID.1AH 逐个逻辑 CPU 统计，因此上面的数字是线程数；"
-                 + "macOS 在混合架构 Intel 平台上报告的 hw.physicalcpu 可能只覆盖 P 核。")
+            Text(l10n.t(LK.topologyNote))
                 .font(.caption2).foregroundColor(.secondary)
         }
         .padding(14).background(CardBackground())
@@ -473,12 +738,13 @@ private struct CoreCount: View {
 
 private struct CStateCard: View {
     @EnvironmentObject private var engine: MonitorEngine
+    @EnvironmentObject private var l10n: Localization
     private var r: Reading? { engine.latest }
     private var ok: Bool { (r?.valid ?? 0) & Dom.cstate != 0 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: "C-state 驻留率", detail: "Δ驻留计数 / ΔMPERF")
+            SectionTitle(text: l10n.t(LK.cstateTitle), detail: l10n.t(LK.cstateDetail))
             if ok, let r = r {
                 BarRow(label: "PKG C2", value: r.pkgC2, color: .teal)
                 BarRow(label: "PKG C3", value: r.pkgC3, color: .teal)
@@ -489,7 +755,7 @@ private struct CStateCard: View {
                 BarRow(label: "CORE C6", value: r.coreC6, color: .red)
                 BarRow(label: "CORE C7", value: r.coreC7, color: .pink)
             } else {
-                Text("C-state 计数器不可用（N/A）。").font(.caption).foregroundColor(.secondary)
+                Text(l10n.t(LK.cstateUnavailable)).font(.caption).foregroundColor(.secondary)
             }
         }
         .padding(14).background(CardBackground())
@@ -498,37 +764,40 @@ private struct CStateCard: View {
 
 private struct ThrottleCard: View {
     @EnvironmentObject private var engine: MonitorEngine
+    @EnvironmentObject private var l10n: Localization
     private var r: Reading? { engine.latest }
     private var ok: Bool { (r?.valid ?? 0) & Dom.throttle != 0 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: "限频原因", detail: "MSR 0x64F CORE_PERF_LIMIT_REASONS")
+            SectionTitle(text: l10n.t(LK.throttleTitle), detail: l10n.t(LK.throttleDetail))
             if ok, let r = r {
                 HStack(alignment: .top, spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("实时状态位").font(.caption.bold())
-                        let live = throttleLabels(r.throttleBits)
+                        Text(l10n.t(LK.throttleLive)).font(.caption.bold())
+                        let live = throttleReasonKeys(r.throttleBits)
                         if live.isEmpty {
-                            Text("无限频").font(.caption).foregroundColor(.green)
+                            Text(l10n.t(LK.throttleNone)).font(.caption).foregroundColor(.green)
                         } else {
-                            ForEach(live, id: \.self) { Text("• \($0)").font(.caption).foregroundColor(.red) }
+                            ForEach(live, id: \.self) { Text("• \(l10n.t($0))").font(.caption).foregroundColor(.red) }
                         }
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("粘性日志位 (sticky)").font(.caption.bold())
-                        let logged = throttleLabels(r.throttleLogBits)
+                        Text(l10n.t(LK.throttleSticky)).font(.caption.bold())
+                        let logged = throttleReasonKeys(r.throttleLogBits)
                         if logged.isEmpty {
-                            Text("无历史记录").font(.caption).foregroundColor(.secondary)
+                            Text(l10n.t(LK.throttleNoHistory)).font(.caption).foregroundColor(.secondary)
                         } else {
-                            ForEach(logged, id: \.self) { Text("• \($0)").font(.caption).foregroundColor(.orange) }
+                            ForEach(logged, id: \.self) { Text("• \(l10n.t($0))").font(.caption).foregroundColor(.orange) }
                         }
                     }
                 }
-                Text("原始值：live 0x\(String(format: "%04X", r.throttleBits)) · log 0x\(String(format: "%04X", r.throttleLogBits))")
+                Text(l10n.t(LText(LK.throttleRaw,
+                                  String(format: "%04X", r.throttleBits),
+                                  String(format: "%04X", r.throttleLogBits))))
                     .font(.caption2.monospacedDigit()).foregroundColor(.secondary)
             } else {
-                Text("限频寄存器不可用（N/A）。").font(.caption).foregroundColor(.secondary)
+                Text(l10n.t(LK.throttleUnavailable)).font(.caption).foregroundColor(.secondary)
             }
         }
         .padding(14).background(CardBackground())
@@ -537,24 +806,30 @@ private struct ThrottleCard: View {
 
 private struct PowerControlCard: View {
     @EnvironmentObject private var engine: MonitorEngine
+    @EnvironmentObject private var l10n: Localization
     @State private var confirm = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: "电源控制（默认关闭）", detail: "仅写入 MSR 0x610 PL1/PL2 与 0x774 HWP_EPP")
+            SectionTitle(text: l10n.t(LK.controlTitle), detail: l10n.t(LK.controlDetail))
+            if !PrivilegedLauncher.isRoot && engine.running {
+                Text(l10n.t(LK.controlRootHint))
+                    .font(.caption2).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 14) {
                 Toggle(isOn: Binding(
                     get: { engine.writesEnabled },
                     set: { new in
                         if new { confirm = true } else { engine.setWritesEnabled(false) }
                     }
-                )) { Text("允许写入 MSR").font(.caption) }
+                )) { Text(l10n.t(LK.controlAllow)).font(.caption) }
                 .toggleStyle(.switch)
-                .confirmationDialog("确认启用写入？", isPresented: $confirm) {
-                    Button("启用（风险自负）", role: .destructive) { engine.setWritesEnabled(true) }
-                    Button("取消", role: .cancel) {}
+                .confirmationDialog(l10n.t(LK.controlConfirmTitle), isPresented: $confirm) {
+                    Button(l10n.t(LK.controlConfirmButton), role: .destructive) { engine.setWritesEnabled(true) }
+                    Button(l10n.t(LK.controlCancel), role: .cancel) {}
                 } message: {
-                    Text("写入 PL1/PL2/EPP 会直接改 MSR，可能导致不稳定、过热或固件拒绝。默认关闭，重启 App 后自动恢复关闭。")
+                    Text(l10n.t(LK.controlConfirmMessage))
                 }
 
                 Divider().frame(height: 22)
@@ -562,7 +837,7 @@ private struct PowerControlCard: View {
                 ControlField(label: "PL2 (W)", text: $engine.pl2Input, action: engine.applyPl2)
                 ControlField(label: "HWP EPP (0-255)", text: $engine.eppInput, action: engine.applyEpp)
                 Spacer()
-                Text("提示：先用 ipm-cli -b kext 观察，再决定是否写入。")
+                Text(l10n.t(LK.controlHint))
                     .font(.caption2).foregroundColor(.secondary)
             }
         }
@@ -571,6 +846,7 @@ private struct PowerControlCard: View {
 }
 
 private struct ControlField: View {
+    @EnvironmentObject private var l10n: Localization
     let label: String
     @Binding var text: String
     let action: () -> Void
@@ -578,76 +854,35 @@ private struct ControlField: View {
         HStack(spacing: 5) {
             Text(label).font(.caption2).foregroundColor(.secondary)
             TextField("", text: $text).textFieldStyle(.roundedBorder).frame(width: 78)
-            Button("写入") { action() }.buttonStyle(.bordered).controlSize(.small)
+            Button(l10n.t(LK.buttonWrite)) { action() }.buttonStyle(.bordered).controlSize(.small)
         }
     }
 }
 
 // MARK: - sheets
 
-private struct CpuTableSheet: View {
-    @EnvironmentObject private var engine: MonitorEngine
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Text("内置 CPU 支持矩阵（12 代 → Panther Lake / Wildcat Lake）").font(.headline)
-                Spacer()
-                Button("复制 JSON") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(engine.cpuTableJSON, forType: .string)
-                }
-                Button("关闭") { dismiss() }.buttonStyle(.borderedProminent)
-            }
-            ScrollView {
-                Text(engine.cpuTableJSON)
-                    .font(.system(size: 11, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-            }
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color(NSColor.textBackgroundColor)))
-        }
-        .padding(16)
-        .frame(minWidth: 520, idealWidth: 760, minHeight: 380, idealHeight: 560)
-    }
-}
-
 private struct AboutSheet: View {
     @EnvironmentObject private var engine: MonitorEngine
+    @EnvironmentObject private var l10n: Localization
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("IntelPowerMonitor \(engine.version)").font(.title2.bold())
-            Text("精细监控 Intel 12 代至最新一代客户端 CPU 的电源、能耗、温度、频率、C-state 与限频原因。")
-                .font(.body)
+            Text(l10n.t(LText(LK.aboutVersionTitle, engine.version))).font(.title2.bold())
+            Text(l10n.t(LK.aboutSummary)).font(.body)
             Divider()
             Group {
-                Text("架构")
-                    .font(.headline)
-                Text("• IntelPowerMSR.kext：IOKit 内核驱动 + IOUserClient，root 校验 + MSR 白名单，防止读不存在的寄存器导致 #GP 崩溃。\n"
-                     + "• libipmcore：CPUID 代际表、MSR 位域解码、RAPL 单位换算、32 位计数器回绕、能耗/功率差分。\n"
-                     + "• 三后端：kext（真实 MSR）/ Intel PCM pcm-sensor-server（HTTP）/ demo（模拟 MSR，复用同一解码链路）。\n"
-                     + "• ipm-cli：命令行采样、JSON/CSV 输出、自检。\n"
-                     + "• IntelPowerMonitor.app：SwiftUI 实时监控界面。")
-                    .font(.caption)
-                Text("数据来源")
-                    .font(.headline)
-                Text("Intel PCM 官方仓库 github.com/intel/pcm（release 202604，commit 8574a1f）的 cpucounters.h / cpucounters.cpp / types.h；"
-                     + "Intel® 64 and IA-32 Architectures SDM Vol. 3C/4；Intel Power Gadget / RAPL 参考资料（wenku.csdn.net/doc/rqperz6s60）。")
-                    .font(.caption)
-                Text("重要说明")
-                    .font(.headline)
-                Text("客户端平台的 DRAM RAPL 域不可用（Intel PCM dramEnergyMetricsAvailable 仅列服务器/HEDT 型号）；"
-                     + "TPMI RAPL 同样只在服务器启用（PCM initRAPLTPMI 的 isServerCPU 判断），因此本项目客户端一律走 MSR RAPL。"
-                     + "模拟后端不读取任何真实寄存器，仅用于验证解码与界面。")
-                    .font(.caption)
+                Text(l10n.t(LK.aboutArchitecture)).font(.headline)
+                Text(l10n.t(LK.aboutArchitectureBody)).font(.caption)
+                Text(l10n.t(LK.aboutSources)).font(.headline)
+                Text(l10n.t(LK.aboutSourcesBody)).font(.caption)
+                Text(l10n.t(LK.aboutNotes)).font(.headline)
+                Text(l10n.t(LK.aboutNotesBody)).font(.caption)
             }
             Spacer()
             HStack {
                 Spacer()
-                Button("关闭") { dismiss() }.buttonStyle(.borderedProminent)
+                Button(l10n.t(LK.buttonClose)) { dismiss() }.buttonStyle(.borderedProminent)
             }
         }
         .padding(20)

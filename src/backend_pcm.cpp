@@ -109,7 +109,7 @@ static bool httpGet(const std::string &url, std::string *body, std::string *err)
     }
 
     std::string req = "GET " + path + " HTTP/1.0\r\nHost: " + host +
-                      "\r\nUser-Agent: IntelPowerMonitor/0.1.0\r\nConnection: close\r\n\r\n";
+                      "\r\nUser-Agent: IntelPowerMonitor/0.1.1\r\nConnection: close\r\n\r\n";
     if (send(fd, req.data(), req.size(), 0) != static_cast<ssize_t>(req.size())) {
         if (err) *err = std::string("send failed: ") + strerror(errno);
         close(fd);
@@ -195,14 +195,24 @@ public:
         } else if (httpGet(endpoint_, &body, &e) && !body.empty()) {
             path_ = "";
         } else {
+            setErrorCode(IPM_ERR_PCM_UNREACHABLE);
             if (err) *err = "cannot reach Intel PCM sensor server at " + endpoint_ +
                             ". Start `sudo pcm-sensor-server` (see docs/PCM-INTEGRATION.md), "
                             "or use the kext / demo backend. Detail: " + e;
             status_ = *err;
             return false;
         }
+        if (matchedFields(body).empty()) {
+            setErrorCode(IPM_ERR_PCM_NO_METRICS);
+            if (err) *err = "Intel PCM sensor server answered at " + endpoint_ +
+                            " but no known power metric was found; map the field names "
+                            "with IPM_PCM_MAP.";
+            status_ = *err;
+            return false;
+        }
         status_ = "Intel PCM " + endpoint_ + (path_.empty() ? "" : path_) +
                   " | field mapping: " + std::to_string(matchedFields(body).size()) + " matched";
+        setErrorCode(IPM_ERR_NONE);
         return true;
     }
 

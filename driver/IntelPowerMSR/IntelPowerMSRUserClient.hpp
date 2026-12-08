@@ -19,6 +19,11 @@ public:
 
 private:
     task_t fOwningTask = nullptr;
+    // True when the client attached with administrator privileges. Reads are
+    // allowed for any user; MSR writes are not, so a driver loaded from the
+    // bootloader (OpenCore) can serve a normal user-space app without a sudo
+    // relaunch while still refusing to change PL1/PL2/HWP unprivileged.
+    bool fAdminClient = false;
 };
 
 #endif // INTELPOWERMSRUSERCLIENT_HPP

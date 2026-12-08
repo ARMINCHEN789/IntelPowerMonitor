@@ -25,12 +25,12 @@ private func cstr(_ p: UnsafePointer<CChar>?) -> String {
 }
 
 struct CpuMeta {
-    var brand = "检测中…"
+    var brand = ""
     var codename = "—"
     var generation = "—"
     var microarch = "—"
     var backend = "—"
-    var status = "未启动"
+    var status = ""
     var family: UInt32 = 0
     var model: UInt32 = 0
     var stepping: UInt32 = 0
@@ -99,47 +99,86 @@ struct Reading: Identifiable {
 }
 
 // MSR 0x64F CORE_PERF_LIMIT_REASONS, Skylake+ client bit layout.
-let throttleReasons: [(bit: UInt32, label: String)] = [
-    (0, "PROCHOT#"), (1, "Thermal"), (4, " residency / 显卡驱动限频"),
-    (5, "自主利用率 / RATL"), (6, "VR 过热告警"), (7, "VR TDC 电流"),
-    (8, "EDP / 其他"), (9, "核心功耗限制"), (10, "封装 PL1 限频"),
-    (11, "封装 PL2 限频"), (12, "最大睿频上限"), (13, "睿频过渡衰减")
+// The labels themselves live in the two language packs.
+let throttleReasonKeys: [(bit: UInt32, key: String)] = [
+    (0, LK.reasonProchot), (1, LK.reasonThermal), (4, LK.reasonResidency),
+    (5, LK.reasonRATL), (6, LK.reasonVRThermal), (7, LK.reasonVRTDC),
+    (8, LK.reasonEDP), (9, LK.reasonCorePower), (10, LK.reasonPackagePL1),
+    (11, LK.reasonPackagePL2), (12, LK.reasonMaxTurbo), (13, LK.reasonTurboTransition)
 ]
 
-func throttleLabels(_ bits: UInt32) -> [String] {
-    throttleReasons.filter { bits & (1 << $0.bit) != 0 }.map { $0.label }
+func throttleReasonKeys(_ bits: UInt32) -> [String] {
+    throttleReasonKeys.filter { bits & (1 << $0.bit) != 0 }.map { $0.key }
 }
 
 final class MonitorEngine: ObservableObject {
     @Published var latest: Reading?
     @Published var history: [Reading] = []
     @Published var cpu = CpuMeta()
-    @Published var status = "未启动"
+    @Published var status = LText(LK.statusNotStarted)
     @Published var running = false
-    @Published var backend = 0            // IPM_BACKEND_AUTO
+    @Published var backend = MonitorEngine.initialBackend()
     @Published var pcmEndpoint = "http://127.0.0.1:9738"
     @Published var intervalMs = 250
     @Published var writesEnabled = false
     @Published var pl1Input = ""
     @Published var pl2Input = ""
     @Published var eppInput = "128"
-    @Published var errorMessage: String?
-    @Published var notice: String?
+    @Published var errorMessage: LText?
+    @Published var errorDetail: String?
+    @Published var notice: LText?
+    @Published var needsElevation = false
+    /// Backend that actually serves samples (AUTO resolves to one of these).
+    @Published var activeBackend = 0
+    @Published var autoElevating = false
 
     private var handle: UnsafeMutableRawPointer?
     private var timerSource: DispatchSourceTimer?
     private let sampleQueue = DispatchQueue(label: "cn.aming.ipm.sampler", qos: .userInitiated)
     private let maxHistory = 360
+    private var autoElevationStarted = false
 
     var version: String { String(cString: ipm_version()) }
     var cpuTableJSON: String { String(cString: ipm_cpu_table_json()) }
+
+    /// The simulated backend is hidden from the picker: it must never look
+    /// like a normal choice next to the live sources. Tests can still force it
+    /// through the environment, and then the picker shows it as such.
+    var demoForced: Bool {
+        ProcessInfo.processInfo.environment["IPM_FORCE_BACKEND"]?.lowercased() == "demo"
+    }
+
+    var isSimulated: Bool { activeBackend == 3 }
+
+    var backendDisplay: LText {
+        switch activeBackend {
+        case 1: return LText(LK.backendNameKext)
+        case 2: return LText(LK.backendNamePCM)
+        case 3: return LText(LK.backendNameDemo)
+        default: return LText(LK.backendNameUnknown)
+        }
+    }
+
+    /// Verification and UI smoke tests can force an explicit backend without
+    /// ever enabling a silent simulated fallback in normal use.
+    private static func initialBackend() -> Int {
+        switch ProcessInfo.processInfo.environment["IPM_FORCE_BACKEND"]?.lowercased() {
+        case "kext": return 1
+        case "pcm": return 2
+        case "demo": return 3
+        case "auto": return 0
+        default: return 0
+        }
+    }
 
     // MARK: - lifecycle
 
     func start() {
         stop()
         errorMessage = nil
+        errorDetail = nil
         notice = nil
+        needsElevation = false
 
         let h: UnsafeMutableRawPointer?
         if backend == 2 { // PCM sensor server
@@ -148,19 +187,31 @@ final class MonitorEngine: ObservableObject {
             h = ipm_create(Int32(backend), nil)
         }
         guard let opened = h else {
-            errorMessage = String(cString: ipm_last_error(nil))
-            status = "后端启动失败"
             running = false
+            activeBackend = 0
+            // Identify the CPU anyway. CPUID + sysctl need no privileges, and a
+            // header stuck on "detecting…" reads as a crash rather than as the
+            // permission problem it actually is.
+            var probe = ipm_cpu_info()
+            if ipm_probe_cpu_info(&probe) == 0 {
+                var meta = CpuMeta(probe)
+                meta.backend = ""   // nothing is serving samples yet
+                cpu = meta
+            }
+            status = LText(LK.statusBackendFailed)
+            applyFailure(code: ipm_last_error_code(), raw: String(cString: ipm_last_error(nil)))
+            if needsElevation { autoElevate() }
             return
         }
         handle = opened
+        activeBackend = Int(ipm_active_backend(opened))
 
         var info = ipm_cpu_info()
         if ipm_get_cpu_info(opened, &info) == 0 { cpu = CpuMeta(info) }
         _ = ipm_set_interval_ms(opened, UInt32(intervalMs))
         _ = ipm_allow_writes(opened, writesEnabled ? 1 : 0)
 
-        status = cpu.status.isEmpty ? "采样中" : cpu.status
+        status = LText(LK.statusSampling)
         running = true
         history.removeAll()
         latest = nil
@@ -173,10 +224,82 @@ final class MonitorEngine: ObservableObject {
         if let h = handle { ipm_destroy(h) }
         handle = nil
         running = false
-        status = "已暂停"
+        status = LText(LK.statusPaused)
     }
 
     func restart() { if running { start() } }
+
+    // MARK: - real hardware permission
+
+    /// Turns an enum ipm_error_code into a localized banner. The English text
+    /// from the C layer is kept only as a technical detail, and only for the
+    /// aggregated failures where it adds information (which endpoints failed).
+    private func applyFailure(code: Int32, raw: String) {
+        var detail: String? = nil
+        switch code {
+        case 1:  errorMessage = LText(LK.errKextNotLoaded)
+        case 2:  errorMessage = LText(LK.errKextPermission)
+        case 3:  errorMessage = LText(LK.errKextProbe)
+        case 4:  errorMessage = LText(LK.errKextABI)
+        case 5:  errorMessage = LText(LK.errPCMUnreachable);  detail = raw
+        case 6:  errorMessage = LText(LK.errPCMNoMetrics);    detail = raw
+        case 7:  errorMessage = LText(LK.errNoRealSource);    detail = raw
+        case 8:  errorMessage = LText(LK.errSampleFailed)
+        default: errorMessage = LText(LK.errorBackend, raw)
+        }
+        errorDetail = detail
+        // A relaunch that came back without root (LaunchServices re-launched it
+        // as the console user, AppleScript was sandboxed, ...) must say so
+        // instead of re-offering the same password box in a loop.
+        if code == 2 && PrivilegedLauncher.elevationAttempted && !PrivilegedLauncher.isRoot {
+            errorMessage = LText(LK.errorElevationNoRoot)
+            errorDetail = raw
+            needsElevation = true   // manual retry stays available
+            return
+        }
+        // Only "driver present but not root" is fixed by relaunching elevated.
+        // A missing or mismatched driver needs a reinstall, not a password.
+        needsElevation = (code == 2) && elevationPossible
+    }
+
+    private var elevationPossible: Bool {
+        !PrivilegedLauncher.isRoot
+            && !PrivilegedLauncher.isHeadlessTest
+            && !PrivilegedLauncher.elevationAttempted
+    }
+
+    /// Live data is the point of this app, so a permission failure asks for
+    /// the password by itself instead of waiting for the user to find a button.
+    /// Set IPM_NO_AUTO_ELEVATION=1 to keep the prompt manual.
+    private func autoElevate() {
+        guard !autoElevationStarted else { return }
+        guard ProcessInfo.processInfo.environment["IPM_NO_AUTO_ELEVATION"] == nil else { return }
+        autoElevationStarted = true
+        autoElevating = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self = self else { return }
+            self.relaunchWithAdministrator(language: Localization.persistedLanguage)
+        }
+    }
+
+    func relaunchWithAdministrator(language: AppLanguage) {
+        if let failure = PrivilegedLauncher.relaunchAsAdministrator(language: language) {
+            autoElevating = false
+            if failure == "headless test" { return }
+            // Cancelling the system dialog is not an error state: keep the
+            // banner (so the user can retry) and say what happened.
+            errorMessage = nil
+            errorDetail = nil
+            notice = LText(LK.elevationCanceled)
+            needsElevation = true
+            status = LText(LK.statusBackendFailed)
+            return
+        }
+        status = LText(LK.statusWaitingPermission)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            NSApp.terminate(nil)
+        }
+    }
 
     func setInterval(_ ms: Int) {
         intervalMs = ms
@@ -187,7 +310,7 @@ final class MonitorEngine: ObservableObject {
     func setWritesEnabled(_ on: Bool) {
         writesEnabled = on
         if let h = handle { _ = ipm_allow_writes(h, on ? 1 : 0) }
-        notice = on ? "已启用写入：PL1/PL2/EPP 修改会直接写 MSR，请谨慎。" : "写入已关闭。"
+        notice = on ? LText(LK.engineWritesOn) : LText(LK.engineWritesOff)
     }
 
     private func scheduleTimer() {
@@ -220,8 +343,10 @@ final class MonitorEngine: ObservableObject {
                     self.history.removeFirst(self.history.count - self.maxHistory)
                 }
                 self.errorMessage = nil
+                self.errorDetail = nil
             } else {
-                self.errorMessage = String(cString: ipm_last_error(h))
+                self.applyFailure(code: ipm_last_error_code(),
+                                  raw: String(cString: ipm_last_error(h)))
             }
         }
     }
@@ -230,49 +355,49 @@ final class MonitorEngine: ObservableObject {
 
     private func writeCheck() -> (UnsafeMutableRawPointer, Double)? {
         guard writesEnabled else {
-            errorMessage = "请先在「电源控制」中启用写入（默认关闭）。"
+            errorMessage = LText(LK.engineEnableWritesFirst)
             return nil
         }
-        guard let h = handle else { errorMessage = "采样未运行。"; return nil }
+        guard let h = handle else { errorMessage = LText(LK.engineNotSampling); return nil }
         return (h, 0)
     }
 
     func applyPl1() {
         guard let (h, _) = writeCheck() else { return }
-        guard let v = Double(pl1Input), v > 0 else { errorMessage = "PL1 必须是正数（W）。"; return }
-        if ipm_write_pl1(h, v) != 0 { errorMessage = String(cString: ipm_last_error(h)) }
-        else { notice = "PL1 已写入 \(String(format: "%.1f", v)) W（重启/固件可能复位）。" }
+        guard let v = Double(pl1Input), v > 0 else { errorMessage = LText(LK.engineInvalidPL1); return }
+        if ipm_write_pl1(h, v) != 0 { applyFailure(code: ipm_last_error_code(), raw: String(cString: ipm_last_error(h))) }
+        else { notice = LText(LK.enginePL1Written, String(format: "%.1f", v)) }
     }
 
     func applyPl2() {
         guard let (h, _) = writeCheck() else { return }
-        guard let v = Double(pl2Input), v > 0 else { errorMessage = "PL2 必须是正数（W）。"; return }
-        if ipm_write_pl2(h, v) != 0 { errorMessage = String(cString: ipm_last_error(h)) }
-        else { notice = "PL2 已写入 \(String(format: "%.1f", v)) W。" }
+        guard let v = Double(pl2Input), v > 0 else { errorMessage = LText(LK.engineInvalidPL2); return }
+        if ipm_write_pl2(h, v) != 0 { applyFailure(code: ipm_last_error_code(), raw: String(cString: ipm_last_error(h))) }
+        else { notice = LText(LK.enginePL2Written, String(format: "%.1f", v)) }
     }
 
     func applyEpp() {
         guard let (h, _) = writeCheck() else { return }
-        guard let v = UInt32(eppInput), v <= 255 else { errorMessage = "EPP 需要 0..255 的整数。"; return }
-        if ipm_write_hwp_epp(h, v) != 0 { errorMessage = String(cString: ipm_last_error(h)) }
-        else { notice = "HWP EPP 已写入 \(v)（0=性能, 255=节能）。" }
+        guard let v = UInt32(eppInput), v <= 255 else { errorMessage = LText(LK.engineInvalidEPP); return }
+        if ipm_write_hwp_epp(h, v) != 0 { applyFailure(code: ipm_last_error_code(), raw: String(cString: ipm_last_error(h))) }
+        else { notice = LText(LK.engineEPPWritten, String(v)) }
     }
 
     // MARK: - CSV export
 
-    func requestExport() {
+    func requestExport(title: String) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             let panel = NSSavePanel()
-            panel.title = "导出实时采样数据"
+            panel.title = title
             panel.nameFieldStringValue = self.defaultCsvName()
             panel.canCreateDirectories = true
             guard panel.runModal() == .OK, let url = panel.url else { return }
             do {
                 try self.exportCsv(to: url)
-                self.notice = "已导出 \(self.history.count) 条采样到 \(url.lastPathComponent)"
+                self.notice = LText(LK.engineExported, String(self.history.count), url.lastPathComponent)
             } catch {
-                self.errorMessage = "导出失败：\(error.localizedDescription)"
+                self.errorMessage = LText(LK.engineExportFailed, error.localizedDescription)
             }
         }
     }

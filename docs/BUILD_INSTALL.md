@@ -127,14 +127,15 @@ sudo ./build/bin/ipm-cli -b kext -i 100 --csv > power.csv   # 需要 sudo
 sudo ./build/bin/ipm-cli -b kext --allow-writes --set-pl1 45
 ```
 
-App 若要以 kext 后端读真实数据，也需要以 root 启动：
+App 若要以 kext 后端读真实数据，需要 root。0.1.1 起 `auto` 不再静默回退模拟数据；
+权限不足时界面会给出「以管理员权限重新启动」按钮，等效于：
 
 ```bash
 sudo open build/IntelPowerMonitor.app   # 或 sudo 直接运行 .app/Contents/MacOS/IntelPowerMonitor
 ```
 
 不想给 App root 就用 **PCM 后端**（`pcm-sensor-server` 以 root 运行，App 走 HTTP），
-或选「模拟数据」只看界面。
+或显式选择「模拟数据」只看界面。
 
 ## CLI 速查
 
@@ -170,7 +171,7 @@ JSON 为 newline-delimited（每行一个完整样本），CSV 42 列，两者�
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| `ipm-cli -b kext` 报 "kext is not loaded" | 驱动没加载。检查 `kmutil showloaded \| grep IntelPowerMSR`；用 OpenCore 注入或 `kmutil load`；AUTO 会自动回退到 demo 并在状态栏写明原因 |
+| `ipm-cli -b kext` 报 "kext is not loaded" | 驱动没加载。检查 `kmutil showloaded \| grep IntelPowerMSR`；用 OpenCore 注入或 `kmutil load`。0.1.1 的 AUTO 不再回退 demo，而是报错 |
 | `IOServiceOpen failed: ... not privileged` | 没用 root。加 `sudo`；或改用 PCM 后端 |
 | `kext ABI mismatch` | 驱动与库版本不一致，重新 `make kext` 并重装驱动 |
 | 所有功率都是 0 / 界面显示模拟数据 | 正在用 demo 后端；AUTO 的回退原因在 `--info` 的 Status 行 |

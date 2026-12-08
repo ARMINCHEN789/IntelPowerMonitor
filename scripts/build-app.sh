@@ -38,7 +38,12 @@ xcrun swiftc -swift-version 5 -parse-as-library -O \
     -I "$MOD" \
     "$SRC/AppMain.swift" \
     "$SRC/MonitorEngine.swift" \
+    "$SRC/Localization.swift" \
+    "$SRC/LanguagePack+Chinese.swift" \
+    "$SRC/LanguagePack+English.swift" \
+    "$SRC/PrivilegedLauncher.swift" \
     "$SRC/Charts.swift" \
+    "$SRC/CpuTableSheet.swift" \
     "$SRC/ContentView.swift" \
     "$LIB" \
     -framework SwiftUI -framework AppKit -framework IOKit -framework CoreFoundation \

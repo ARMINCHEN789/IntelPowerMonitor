@@ -157,22 +157,26 @@ bool IntelPowerMSRUserClient::initWithTask(task_t owningTask, void *securityToke
 {
     if (!IOUserClient::initWithTask(owningTask, securityToken, type, properties)) return false;
 
-    // IOUserClient::clientHasPrivilege is static, so the root check has to be
-    // done here. In xnu, is_io_service_open_extended() passes
+    // IOUserClient::clientHasPrivilege is static, so the privilege check has to
+    // be done here. In xnu, is_io_service_open_extended() passes
     // (void *)owningTask as securityID; older paths may pass NULL, in which
     // case current_task() is the right fallback.
     void *token = securityToken ? securityToken : static_cast<void *>(owningTask);
-    if (IOUserClient::clientHasPrivilege(token, kIOClientPrivilegeAdministrator)
-        != kIOReturnSuccess) {
+    fAdminClient = IOUserClient::clientHasPrivilege(token, kIOClientPrivilegeAdministrator)
+                   == kIOReturnSuccess;
+#ifdef IPM_KEXT_ROOT_ONLY
+    if (!fAdminClient) {
         IOLog("IntelPowerMSR: rejected non-root user client\n");
         return false;
     }
+#endif
     if (!isIntelCPU()) {
         IOLog("IntelPowerMSR: refusing to run on a non-Intel CPU\n");
         return false;
     }
     fOwningTask = owningTask;
-    IOLog("IntelPowerMSR: root client attached (model 0x%x)\n", hostCpuModel());
+    IOLog("IntelPowerMSR: %s client attached (model 0x%x)\n",
+          fAdminClient ? "root" : "user", hostCpuModel());
     return true;
 }
 
@@ -197,6 +201,10 @@ IOReturn IntelPowerMSRUserClient::externalMethod(uint32_t selector,
             return kIOReturnSuccess;
         }
         case kIPMSelectorWriteMSR: {
+            // Only an administrator may change PL1/PL2/HWP. The app still shows
+            // the control plane, but a non-root instance gets a clear refusal
+            // instead of silently doing nothing.
+            if (!fAdminClient) return kIOReturnNotPrivileged;
             if (arguments->scalarInputCount < 3 || !arguments->scalarInput)
                 return kIOReturnBadArgument;
             const uint32_t msr = static_cast<uint32_t>(arguments->scalarInput[0]);

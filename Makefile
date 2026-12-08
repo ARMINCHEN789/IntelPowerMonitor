@@ -1,4 +1,4 @@
-# IntelPowerMonitor 0.1.0 - no external build dependencies (Xcode CLT only)
+# IntelPowerMonitor 0.1.1 - no external build dependencies (Xcode CLT only)
 CXX      ?= clang++
 AR       ?= ar
 SDK      := $(shell xcrun --show-sdk-path 2>/dev/null)

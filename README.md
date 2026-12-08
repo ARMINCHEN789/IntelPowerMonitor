@@ -1,34 +1,50 @@
-# IntelPowerMonitor 0.1.0
+# IntelPowerMonitor 0.1.1
 
 > **项目简介**：实时监控基于 Intel 各平台 CPU 的功耗、负载、频率、温度等情况 ·
 > 评估笔记本电脑、台式机上的电源信息。
 > 当前版本覆盖 Intel 第 12 代 Core（Alder Lake）→ 最新一代（Panther Lake / Wildcat Lake）
 > **客户端** CPU（笔记本 / 台式机）；Xeon 等数据中心 CPU 不在支持范围。
 
-| 能耗域与功率限制 | 实时曲线 | 关于页 |
-|:---:|:---:|:---:|
-| [![能耗域、PL、C-state 与拓扑](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/01-energy-domains.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/01-energy-domains.png) | [![实时曲线与指标卡](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/02-live-charts.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/02-live-charts.png) | [![关于页](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/03-about.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/03-about.png) |
+| 中文仪表盘 | English UI |
+|:---:|:---:|
+| [![中文仪表盘](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/04-dashboard-zh.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/04-dashboard-zh.png) | [![English dashboard](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/05-dashboard-en.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/05-dashboard-en.png) |
+| [![中文 CPU 支持表](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/06-cpu-table-zh.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/06-cpu-table-zh.png) | [![English CPU support table](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/07-cpu-table-en.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/07-cpu-table-en.png) |
 
-*界面速览（点击看原图）· 截图取自本机 ROG Zephyrus M16 / i7-12700H（Alder Lake, macOS）；
-标红「模拟数据」的帧为 `demo` 后端，数值仅用于展示解码链路与界面，不代表真机 MSR 读数。*
+*界面速览（点击看原图）· v0.1.1 界面，离屏渲染，数值为 `demo` 后端生成的示例数据，
+仅用于展示排版与解码链路，不代表真机 MSR 读数。*
 
 ## 界面预览
 
-> 截图取自本机 ROG Zephyrus M16 / i7-12700H（Alder Lake, macOS）。标红「模拟数据」的帧是
-> `demo` 后端，数值仅用于展示解码链路与界面，不代表真机 MSR 读数；真机读数需 root + kext。
+> v0.1.1 的界面在离线渲染环境下生成，数值来自 `demo` 后端，仅用于展示排版与解码链路；
+> 真机读数需要 kext 加载，且现在**不需要密码**即可读取（写入 PL1 / PL2 仍需管理员）。
+
+![中文仪表盘](screenshots/04-dashboard-zh.png)
+
+*图 1 · 四张指标卡（封装功耗 / 核心频率 / 封装温度 / 利用率与能效，均带最低·平均·最高）
+与四张曲线（功耗变化、CPU 频率、封装与核心温度、CPU 利用率与能效），
+下图带参考虚线与彩色圆点图例。*
+
+![中文 CPU 支持表](screenshots/06-cpu-table-zh.png)
+
+*图 2 · CPU 支持表：13 条 CPUID 解析成固定列宽的表格，本机型号自动高亮并打「本机」标签，
+RAPL 位掩码显示为 PKG / CORE / GT / SYS 芯片，支持搜索与复制 CSV / JSON。*
+
+![English UI](screenshots/05-dashboard-en.png)
+
+*图 3 · 独立的英文语言包（209 条键，与中文键集合强制一致），切换即时生效、互不干扰。*
+
+### 0.1.0 时期的历史截图
+
+以下三张来自 0.1.0，界面后来重做过，仅作留档：
 
 ![能耗域、功率限制、C-state 与混合架构拓扑](screenshots/01-energy-domains.png)
 
-*图 1 · RAPL 能耗域（PKG / PP0 / PP1 / SYS）、PL1 / PL2 功率限制、C-state 驻留率、
-混合架构 P/E 核拓扑、限频原因，以及默认关闭的电源控制（写 MSR）。*
+*RAPL 能耗域（PKG / PP0 / PP1 / SYS）、PL1 / PL2、C-state 驻留率、P/E 核拓扑、限频原因，
+以及默认关闭的电源控制。*
 
-![实时曲线与指标卡](screenshots/02-live-charts.png)
+![实时曲线与指标卡（0.1.0）](screenshots/02-live-charts.png)
 
-*图 2 · 实时曲线：封装功耗、频率、温度、封装 C6 驻留，配合顶部四个指标卡与 CPU 信息。*
-
-![关于页](screenshots/03-about.png)
-
-*图 3 · 「关于」页：架构组成、数据来源与重要说明。*
+![关于页（0.1.0）](screenshots/03-about.png)
 
 ---
 
@@ -95,8 +111,8 @@ IPM_ICON=minimal bash scripts/build-app.sh  # 用无字标变体构建 App
 |---|---|---|
 | `kext` | 本项目自带的 `IntelPowerMSR.kext`，直接读 MSR | root + 驱动已加载 |
 | `pcm` | Intel 官方 PCM 的 `pcm-sensor-server` HTTP 端点 | 运行 `pcm-sensor-server`，默认 `http://127.0.0.1:9738` |
-| `demo` | 模拟数据 | 无 |
-| `auto` | kext → PCM → demo 依次回退，并把回退原因写进状态栏 | 无 |
+| `demo` | 模拟数据（需显式选择；不参与 auto 回退） | 无 |
+| `auto` | 只尝试真实数据：kext → PCM；失败即报错并提示管理员权限 | 无 |
 
 ```bash
 # 真机采样（kext 已加载时）
@@ -112,6 +128,10 @@ sudo ./build/bin/ipm-cli -b kext --info
 ```
 
 App 顶部「后端」下拉框可实时切换；PCM 后端会额外出现 endpoint 输入框。
+
+界面右上角的语言菜单可在「简体中文 / English」之间切换。两套语言包分别位于
+`LanguagePack+Chinese.swift` 与 `LanguagePack+English.swift`，键集合必须一致；
+切换会立即刷新界面、状态和错误提示，并持久化到 `IPM.AppLanguage`。
 CSV 可在 App 的「导出 CSV」或 CLI `--csv` 得到，**42 列全量字段**（含累计焦耳、所有 C-state、拓扑、valid 位）。
 
 ## 可选控制平面（默认关闭）
@@ -179,7 +199,7 @@ App 里对应「电源控制」卡片，开启前弹二次确认。**写 PL1/PL2
 
 ---
 
-## 已验证状态（0.1.0）
+## 已验证状态（0.1.1）
 
 在本机 ROG Zephyrus M16 GU603ZM / i7-12700H（Alder Lake, family 6 model 0x9A, macOS）上：
 
@@ -202,7 +222,7 @@ App 里对应「电源控制」卡片，开启前弹二次确认。**写 PL1/PL2
 - **不支持服务器 CPU**：CPU 表（`src/cpu_db.cpp`）与驱动白名单 `isClientModel()` 只收录 13 个
   客户端 CPUID（`06_97H`～`06_D5H`），全部是 Desktop / Mobile 段；Xeon / 服务器平台的 CPUID
   不在表中，驱动会**直接拒绝任何 MSR 读取**（防止读不存在的寄存器触发 #GP 崩内核）。服务器专用的
-  TPMI RAPL 接口与 DRAM RAPL 域同样未实现。因此 0.1.0 的适用范围是**笔记本电脑与台式机**，
+  TPMI RAPL 接口与 DRAM RAPL 域同样未实现。因此 0.1.1 的适用范围是**笔记本电脑与台式机**，
   简介中不再包含「服务器」。
 - **内核读 MSR 不是容错的**：`rdmsr64` 读不存在的 MSR 会 #GP 崩内核。驱动因此做了
   root 校验 + MSR 白名单 + CPU 代际门控 + HWP 检测；**未收录的 CPUID 一律拒绝读**。

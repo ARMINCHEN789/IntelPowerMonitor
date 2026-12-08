@@ -31,15 +31,27 @@ public:
     bool open(std::string *err) override
     {
         CFDictionaryRef matching = IOServiceMatching(IPM_KEXT_SERVICE_CLASS);
-        if (!matching) { fail(err, "IOServiceMatching failed"); return false; }
+        if (!matching) {
+            setErrorCode(IPM_ERR_KEXT_NOT_LOADED);
+            fail(err, "IOServiceMatching failed");
+            return false;
+        }
         service_ = IOServiceGetMatchingService(kIOMainPortDefault, matching);
         if (!service_) {
+            setErrorCode(IPM_ERR_KEXT_NOT_LOADED);
             fail(err, "IntelPowerMSR.kext is not loaded. Install it with "
                       "scripts/install.sh (root) and check kextstat / kmutil showloaded.");
             return false;
         }
         kern_return_t kr = IOServiceOpen(service_, mach_task_self(), 0, &connect_);
         if (kr != kIOReturnSuccess) {
+            // The user client rejects non-root callers, so a permission-ish
+            // failure while not running as root is the "just needs sudo" case
+            // the UI turns into an administrator relaunch offer.
+            const bool permission = (geteuid() != 0)
+                || kr == kIOReturnNotPrivileged
+                || kr == kIOReturnNotPermitted;
+            setErrorCode(permission ? IPM_ERR_KEXT_PERMISSION : IPM_ERR_KEXT_PROBE);
             char buf[256];
             std::snprintf(buf, sizeof(buf),
                           "IOServiceOpen failed: 0x%x (%s). The user client requires "
@@ -52,12 +64,14 @@ public:
         uint32_t outCount = 2;
         kr = IOConnectCallScalarMethod(connect_, kIPMSelectorProbe, nullptr, 0, out, &outCount);
         if (kr != kIOReturnSuccess) {
+            setErrorCode(IPM_ERR_KEXT_PROBE);
             char buf[192];
             std::snprintf(buf, sizeof(buf), "driver probe failed: 0x%x (%s)", kr, mach_error_string(kr));
             fail(err, buf);
             return false;
         }
         if (out[0] != IPM_KEXT_VERSION) {
+            setErrorCode(IPM_ERR_KEXT_ABI);
             char buf[192];
             std::snprintf(buf, sizeof(buf),
                           "kext ABI mismatch: driver 0x%llx, library 0x%x. Reinstall the kext.",
@@ -68,6 +82,7 @@ public:
         logical_ = out[1] > 0 ? uint32_t(out[1]) : 1;
         snprintf(statusBuf_, sizeof(statusBuf_), "IntelPowerMSR.kext ABI 0x%x, root=%s",
                  IPM_KEXT_VERSION, geteuid() == 0 ? "yes" : "no");
+        setErrorCode(IPM_ERR_NONE);
         return true;
     }
 

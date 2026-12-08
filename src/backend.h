@@ -14,6 +14,15 @@
 namespace ipm {
 
 // ---------------------------------------------------------------------------
+// Failure reporting shared by every backend
+// ---------------------------------------------------------------------------
+// Backends record why they failed through this code before returning false;
+// the public ABI exposes it as ipm_last_error_code() so the UI can localize
+// the message instead of printing the English detail string.
+void setErrorCode(int code);
+int  lastErrorCode();
+
+// ---------------------------------------------------------------------------
 // Low level instructions (user space can execute CPUID/RDTSC on x86)
 // ---------------------------------------------------------------------------
 inline void cpuidRaw(uint32_t leaf, uint32_t subleaf, uint32_t out[4])

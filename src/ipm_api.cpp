@@ -5,12 +5,19 @@
 #include "sampler.h"
 #include "cpu_models.h"
 
+#include <unistd.h>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <sstream>
 #include <string>
 
 namespace ipm {
+
+static std::atomic<int> gErrorCode{IPM_ERR_UNKNOWN};
+
+void setErrorCode(int code) { gErrorCode.store(code); }
+int lastErrorCode() { return gErrorCode.load(); }
 
 class MsrSource : public SampleSource {
 public:
@@ -38,9 +45,22 @@ struct IpmHandle {
     ipm::SampleSource *source = nullptr;
     std::string error;
     std::string statusNote;
+    int kind = IPM_BACKEND_AUTO; // backend actually serving samples
 };
 
 std::string gLastCreateError = "no error";
+
+// A refused MSR write has no error string from the driver: the user client only
+// returns kIOReturnNotPrivileged. Classify it here so the UI can say "needs an
+// administrator" instead of showing an empty message.
+void noteWriteFailure(IpmHandle *h, const std::string &err)
+{
+    const bool root = geteuid() == 0;
+    h->error = err.empty()
+        ? (root ? std::string("MSR write failed") : std::string("MSR write requires administrator privileges"))
+        : err;
+    ipm::setErrorCode(root ? IPM_ERR_SAMPLE_FAILED : IPM_ERR_KEXT_PERMISSION);
+}
 
 std::string jsonEscape(const std::string &s)
 {
@@ -76,6 +96,7 @@ ipm_handle ipm_create(int backend, const char *endpoint)
 {
     auto *h = new IpmHandle();
     const std::string ep = endpoint ? endpoint : "";
+    ipm::setErrorCode(IPM_ERR_UNKNOWN);
 
     auto makeKext = []() -> ipm::SampleSource * {
         return ipm::createMsrSource(ipm::createKextAccess());
@@ -99,27 +120,40 @@ ipm_handle ipm_create(int backend, const char *endpoint)
             delete h;
             return nullptr;
         }
+        h->kind = backend;
+        ipm::setErrorCode(IPM_ERR_NONE);
         return h;
     }
 
-    // AUTO: prefer real hardware, then Intel PCM, then the simulated pipeline.
-    // Every fallback reason is recorded so the UI can say exactly why.
+    // AUTO: real hardware only. A simulated stream is never substituted
+    // silently: if neither the kext nor a PCM server is reachable, creation
+    // fails so the UI can explain how to get real data or let the user pick
+    // the simulated backend explicitly.
     std::string err;
-    if (!openOrDelete(makeKext(), &err, &h->source))
-        h->statusNote = "kext: " + err + " | ";
-    if (!h->source && !openOrDelete(makePcm(), &err, &h->source))
-        h->statusNote += "pcm: " + err + " | ";
+    int kextCode = IPM_ERR_UNKNOWN;
+    if (!openOrDelete(makeKext(), &err, &h->source)) {
+        kextCode = ipm::lastErrorCode();
+        h->statusNote = "kext: " + err;
+    } else {
+        h->kind = IPM_BACKEND_KEXT;
+    }
+    if (!h->source && !openOrDelete(makePcm(), &err, &h->source)) {
+        h->statusNote += " | pcm: " + err;
+    } else if (h->source && h->kind == IPM_BACKEND_AUTO) {
+        h->kind = IPM_BACKEND_PCM;
+    }
     if (!h->source) {
-        if (!openOrDelete(makeDemo(), &err, &h->source)) {
-            h->statusNote += "demo: " + err;
-            h->error = h->statusNote;
-            gLastCreateError = h->statusNote;
-            delete h;
-            return nullptr;
-        }
-        h->statusNote += "fallback: SIMULATED demo backend (no real MSR access)";
+        h->error = h->statusNote;
+        gLastCreateError = h->statusNote;
+        // The kext reason is the actionable one: "not loaded" means reinstall,
+        // "permission" means the UI should offer an administrator relaunch.
+        ipm::setErrorCode(kextCode != IPM_ERR_UNKNOWN && kextCode != IPM_ERR_NONE
+                              ? kextCode : IPM_ERR_NO_REAL_SOURCE);
+        delete h;
+        return nullptr;
     }
     if (!h->statusNote.empty()) h->error = h->statusNote;
+    ipm::setErrorCode(IPM_ERR_NONE);
     return h;
 }
 
@@ -141,6 +175,24 @@ int ipm_get_cpu_info(ipm_handle handle, ipm_cpu_info *out)
     return 0;
 }
 
+int ipm_probe_cpu_info(ipm_cpu_info *out)
+{
+    if (!out) return -1;
+    std::memset(out, 0, sizeof(ipm_cpu_info));
+    // No MSR is read here: the sampler's identity probe is CPUID + sysctl, so a
+    // synthetic access object is enough and nothing has to be opened.
+    static std::string brand; // keeps the brand string alive after the sampler dies
+    ipm::SampleSource *s = ipm::createMsrSource(ipm::createDemoAccess());
+    if (!s) return -1;
+    s->fillInfo(out);
+    brand = out->brand ? out->brand : "";
+    delete s;
+    out->brand = brand.c_str();
+    out->backend = "";
+    out->status = "";
+    return brand.empty() ? -1 : 0;
+}
+
 int ipm_read_sample(ipm_handle handle, ipm_sample *out)
 {
     auto *h = static_cast<IpmHandle *>(handle);
@@ -148,8 +200,10 @@ int ipm_read_sample(ipm_handle handle, ipm_sample *out)
     std::string err;
     if (!h->source->sample(out, &err)) {
         h->error = err;
+        ipm::setErrorCode(IPM_ERR_SAMPLE_FAILED);
         return -1;
     }
+    ipm::setErrorCode(IPM_ERR_NONE);
     return 0;
 }
 
@@ -168,6 +222,17 @@ const char *ipm_last_error(ipm_handle handle)
     return h->error.empty() ? "no error" : h->error.c_str();
 }
 
+int ipm_last_error_code(void)
+{
+    return ipm::lastErrorCode();
+}
+
+int ipm_active_backend(ipm_handle handle)
+{
+    auto *h = static_cast<IpmHandle *>(handle);
+    return h ? h->kind : IPM_BACKEND_AUTO;
+}
+
 int ipm_allow_writes(ipm_handle handle, int allow)
 {
     auto *h = static_cast<IpmHandle *>(handle);
@@ -181,7 +246,7 @@ int ipm_write_pl1(ipm_handle handle, double watts)
     if (!h || !h->source) return -1;
     std::string err;
     const bool ok = h->source->writePl1(watts, &err);
-    if (!ok) h->error = err;
+    if (!ok) noteWriteFailure(h, err);
     return ok ? 0 : -1;
 }
 
@@ -191,7 +256,7 @@ int ipm_write_pl2(ipm_handle handle, double watts)
     if (!h || !h->source) return -1;
     std::string err;
     const bool ok = h->source->writePl2(watts, &err);
-    if (!ok) h->error = err;
+    if (!ok) noteWriteFailure(h, err);
     return ok ? 0 : -1;
 }
 
@@ -201,7 +266,7 @@ int ipm_write_hwp_epp(ipm_handle handle, uint32_t epp)
     if (!h || !h->source) return -1;
     std::string err;
     const bool ok = h->source->writeHwpEpp(epp, &err);
-    if (!ok) h->error = err;
+    if (!ok) noteWriteFailure(h, err);
     return ok ? 0 : -1;
 }
 

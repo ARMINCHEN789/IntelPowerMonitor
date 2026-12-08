@@ -94,7 +94,7 @@ bool MsrSampler::readMsr(uint32_t core, uint32_t msrAddr, uint64_t *out)
 
 bool MsrSampler::open(std::string *err)
 {
-    host_ = probeHost();
+    probeIdentity();
     if (!access_) { if (err) *err = "no MSR access object"; return false; }
     if (!access_->open(err)) {
         status_ = std::string("MSR backend unavailable: ") + (err ? *err : "unknown");
@@ -364,9 +364,17 @@ bool MsrSampler::sample(ipm_sample *out, std::string *err)
     return domainOk_[DOM_PKG];
 }
 
+void MsrSampler::probeIdentity()
+{
+    if (hostProbed_) return;
+    host_ = probeHost();
+    hostProbed_ = true;
+}
+
 void MsrSampler::fillInfo(ipm_cpu_info *info)
 {
     if (!info) return;
+    probeIdentity();
     const CpuEntry *e = host_.entry ? host_.entry : genericCpu();
     info->brand = host_.brand.c_str();
     info->codename = e->codename;

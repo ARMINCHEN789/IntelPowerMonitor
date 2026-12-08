@@ -105,7 +105,7 @@ if otool -L "$APP/Contents/MacOS/IntelPowerMonitor" | grep -q IOKit; then ok "li
 echo "[6/6] app sampling loop (headless, 4 s)"
 if IPM_DEBUG_DUMP=1 python3 - "$APP" <<'PY'
 import subprocess,time,sys,os
-env=dict(os.environ); env["IPM_DEBUG_DUMP"]="1"
+env=dict(os.environ); env["IPM_DEBUG_DUMP"]="1"; env["IPM_FORCE_BACKEND"]="demo"
 p=subprocess.Popen([sys.argv[1]+"/Contents/MacOS/IntelPowerMonitor"],
                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=env)
 time.sleep(4)

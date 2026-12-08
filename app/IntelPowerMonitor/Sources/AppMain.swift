@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// IntelPowerMonitor 0.1.0 - macOS real-time Intel CPU power telemetry.
+// IntelPowerMonitor 0.1.1 - macOS real-time Intel CPU power telemetry.
 import SwiftUI
 import AppKit
 
@@ -7,11 +7,13 @@ import AppKit
 struct IntelPowerMonitorApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var engine = MonitorEngine()
+    @StateObject private var l10n = Localization()
 
     var body: some Scene {
         WindowGroup("IntelPowerMonitor") {
             ContentView()
                 .environmentObject(engine)
+                .environmentObject(l10n)
                 // Fill the window: min bounds keep it shrinkable, infinity max
                 // makes the root view track window resizes so the dashboard's
                 // adaptive grid actually re-layouts when dragged wider.
@@ -21,14 +23,16 @@ struct IntelPowerMonitorApp: App {
         .windowStyle(.titleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
-            CommandMenu("监控") {
-                Button(engine.running ? "暂停采样" : "开始采样") {
+            CommandMenu(l10n.t(LK.menuMonitor)) {
+                Button(engine.running ? l10n.t(LK.menuPauseSampling) : l10n.t(LK.menuStartSampling)) {
                     engine.running ? engine.stop() : engine.start()
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 Divider()
-                Button("导出 CSV…") { engine.requestExport() }
-                    .keyboardShortcut("e", modifiers: .command)
+                Button(l10n.t(LK.menuExportCSV)) {
+                    engine.requestExport(title: l10n.t(LK.engineExportTitle))
+                }
+                .keyboardShortcut("e", modifiers: .command)
             }
         }
     }

@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define IPM_VERSION_STRING "0.1.0"
+#define IPM_VERSION_STRING "0.1.1"
 
 // Which fields in ipm_sample are populated by the current machine.
 #define IPM_DOMAIN_PACKAGE  (1u << 0)
@@ -28,10 +28,27 @@ extern "C" {
 #define IPM_DOMAIN_TOPOLOGY (1u << 10)
 
 enum ipm_backend {
-    IPM_BACKEND_AUTO = 0, // kext -> PCM -> demo
+    IPM_BACKEND_AUTO = 0, // kext -> PCM; never falls back to simulated data
     IPM_BACKEND_KEXT = 1, // IntelPowerMSR.kext (real MSR, needs root)
     IPM_BACKEND_PCM  = 2, // Intel PCM pcm-sensor-server HTTP endpoint
     IPM_BACKEND_DEMO = 3  // synthetic MSR counters, full decode pipeline
+};
+
+// Machine readable reason for the last failure. The UI maps these codes to
+// localized text instead of showing English strings produced by the backends,
+// which is why the English message stays available through ipm_last_error()
+// as a technical detail only.
+enum ipm_error_code {
+    IPM_ERR_NONE            = 0,
+    IPM_ERR_KEXT_NOT_LOADED = 1, // driver missing -> reinstall, elevation cannot help
+    IPM_ERR_KEXT_PERMISSION = 2, // driver present, caller is not root
+    IPM_ERR_KEXT_PROBE      = 3, // driver answered but probe failed
+    IPM_ERR_KEXT_ABI        = 4, // driver/user-space version mismatch
+    IPM_ERR_PCM_UNREACHABLE = 5, // no PCM sensor server on the endpoint
+    IPM_ERR_PCM_NO_METRICS  = 6, // server answered, nothing recognised
+    IPM_ERR_NO_REAL_SOURCE  = 7, // AUTO found neither kext nor PCM
+    IPM_ERR_SAMPLE_FAILED   = 8, // sampling failed after a successful open
+    IPM_ERR_UNKNOWN         = 9
 };
 
 typedef struct ipm_sample {
@@ -114,9 +131,18 @@ ipm_handle ipm_create(int backend, const char *endpoint);
 void       ipm_destroy(ipm_handle h);
 
 int        ipm_get_cpu_info(ipm_handle h, ipm_cpu_info *out);
+// CPU identity without a handle and without privileges: CPUID + sysctl only.
+// Fills brand / codename / family / model / stepping / cores / threads so the
+// UI can name the machine even when no backend could be opened. Returns 0 on
+// success; `out->backend` is left empty.
+int        ipm_probe_cpu_info(ipm_cpu_info *out);
 int        ipm_read_sample(ipm_handle h, ipm_sample *out); // 0 = ok
 int        ipm_set_interval_ms(ipm_handle h, uint32_t ms);
-const char *ipm_last_error(ipm_handle h);             // never NULL
+const char *ipm_last_error(ipm_handle h);             // never NULL, English detail
+int        ipm_last_error_code(void);                 // see enum ipm_error_code
+// Which backend actually serves the samples. In AUTO mode this resolves to
+// KEXT or PCM, so the UI never has to guess from a status string.
+int        ipm_active_backend(ipm_handle h);          // see enum ipm_backend
 
 // Optional control plane. Writes are disabled by default and must be enabled
 // explicitly (CLI --allow-writes). Only PL1/PL2/HWP-EPP are exposed.

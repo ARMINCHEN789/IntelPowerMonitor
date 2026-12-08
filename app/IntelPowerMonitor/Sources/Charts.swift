@@ -14,6 +14,28 @@ struct CardBackground: View {
     }
 }
 
+// MARK: - chart model
+
+struct ChartSeries: Identifiable {
+    let id: Int
+    let values: [Double]
+    let color: Color
+}
+
+struct LegendItem: Identifiable {
+    let id: Int
+    let label: String
+    let color: Color
+}
+
+struct ChartRefLine {
+    let value: Double
+    let label: String
+    let color: Color
+}
+
+private let kAxisLabelWidth: CGFloat = 34
+
 private func chartPoints(_ values: [Double], w: CGFloat, h: CGFloat,
                          lo: Double, hi: Double) -> [CGPoint] {
     let n = values.count
@@ -21,11 +43,14 @@ private func chartPoints(_ values: [Double], w: CGFloat, h: CGFloat,
     return values.enumerated().map { i, v in
         let x = n > 1 ? w * CGFloat(i) / CGFloat(n - 1) : 0
         let norm = max(0.0, min(1.0, (v - lo) / span))
-        return CGPoint(x: x, y: h - h * CGFloat(norm))
+        return CGPoint(x: kAxisLabelWidth + x, y: h - h * CGFloat(norm))
     }
 }
 
+// MARK: - single-series chart (kept for narrow layouts and reuse)
+
 struct LineChart: View {
+    @EnvironmentObject private var l10n: Localization
     let values: [Double]
     var color: Color = .accentColor
     var fixedMax: Double? = nil
@@ -33,7 +58,7 @@ struct LineChart: View {
 
     var body: some View {
         GeometryReader { geo in
-            let w = geo.size.width
+            let w = geo.size.width - kAxisLabelWidth
             let h = geo.size.height
             let peak = values.max() ?? 1.0
             let lo = zeroBased ? 0.0 : (values.min() ?? 0.0)
@@ -43,7 +68,7 @@ struct LineChart: View {
                     for i in 0...3 {
                         let y = h * CGFloat(i) / 3
                         p.move(to: CGPoint(x: 0, y: y))
-                        p.addLine(to: CGPoint(x: w, y: y))
+                        p.addLine(to: CGPoint(x: w + kAxisLabelWidth, y: y))
                     }
                 }
                 .stroke(Color.secondary.opacity(0.16), lineWidth: 0.5)
@@ -69,7 +94,7 @@ struct LineChart: View {
                         Circle().fill(color).frame(width: 6, height: 6).position(last)
                     }
                 } else {
-                    Text("等待采样数据…")
+                    Text(l10n.t(LK.chartWaiting))
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -79,31 +104,143 @@ struct LineChart: View {
     }
 }
 
+// MARK: - multi-series chart with axis, reference line and legend
+
+struct MultiLineChart: View {
+    @EnvironmentObject private var l10n: Localization
+    let series: [ChartSeries]
+    var fixedMax: Double? = nil
+    var zeroBased = true
+    var refLine: ChartRefLine? = nil
+    var axisDigits: Int = 0
+    var axisSuffix: String = ""
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width - kAxisLabelWidth)
+            let h = geo.size.height
+            let all = series.flatMap { $0.values }
+            let peak = all.max() ?? 1.0
+            let lo = zeroBased ? 0.0 : (all.min() ?? 0.0)
+            let hi = max(fixedMax ?? peak * 1.18, peak * 1.05, lo + 1e-6)
+            let span = max(hi - lo, 1e-9)
+
+            ZStack(alignment: .topLeading) {
+                // Horizontal grid + left-hand axis labels.
+                ForEach(0..<5, id: \.self) { i in
+                    let y = h * CGFloat(i) / 4
+                    let v = hi - span * Double(i) / 4
+                    Path { p in
+                        p.move(to: CGPoint(x: kAxisLabelWidth, y: y))
+                        p.addLine(to: CGPoint(x: kAxisLabelWidth + w, y: y))
+                    }
+                    .stroke(Color.secondary.opacity(0.14), lineWidth: 0.5)
+                    Text(String(format: "%.\(axisDigits)f%@", v, axisSuffix))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(.secondary.opacity(0.75))
+                        .frame(width: kAxisLabelWidth - 4, alignment: .trailing)
+                        .position(x: (kAxisLabelWidth - 4) / 2, y: min(max(y, 7), h - 7))
+                }
+
+                // Optional reference line (PL1, max temperature…), dashed.
+                if let ref = refLine, ref.value >= lo && ref.value <= hi {
+                    let y = h - h * CGFloat((ref.value - lo) / span)
+                    Path { p in
+                        p.move(to: CGPoint(x: kAxisLabelWidth, y: y))
+                        p.addLine(to: CGPoint(x: kAxisLabelWidth + w, y: y))
+                    }
+                    .stroke(ref.color.opacity(0.8),
+                            style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    Text(ref.label)
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundColor(ref.color)
+                        .position(x: kAxisLabelWidth + w - 38, y: max(8, y - 8))
+                }
+
+                if all.count >= 2 {
+                    // A faint fill under the first series, like the reference UI.
+                    if let first = series.first, first.values.count >= 2 {
+                        let pts = chartPoints(first.values, w: w, h: h, lo: lo, hi: hi)
+                        Path { p in
+                            p.move(to: CGPoint(x: pts[0].x, y: h))
+                            for pt in pts { p.addLine(to: pt) }
+                            p.addLine(to: CGPoint(x: pts[pts.count - 1].x, y: h))
+                            p.closeSubpath()
+                        }
+                        .fill(LinearGradient(colors: [first.color.opacity(0.16), first.color.opacity(0.01)],
+                                             startPoint: .top, endPoint: .bottom))
+                    }
+                    ForEach(series) { s in
+                        if s.values.count >= 2 {
+                            let pts = chartPoints(s.values, w: w, h: h, lo: lo, hi: hi)
+                            Path { p in
+                                p.move(to: pts[0])
+                                for pt in pts.dropFirst() { p.addLine(to: pt) }
+                            }
+                            .stroke(s.color, style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                        }
+                    }
+                } else {
+                    Text(l10n.t(LK.chartWaiting))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - cards
+
 struct ChartCard: View {
     let title: String
-    let values: [Double]
+    let subtitle: String
     let current: String
     let unit: String
-    var color: Color = .accentColor
+    var tint: Color = .orange
+    let series: [ChartSeries]
     var fixedMax: Double? = nil
-    var footnote: String = ""
     var zeroBased = true
+    var refLine: ChartRefLine? = nil
+    var axisDigits: Int = 0
+    var axisSuffix: String = ""
+    var legend: [LegendItem] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(title).font(.headline)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline)
+                    Text(subtitle).font(.caption2).foregroundColor(.secondary)
+                }
                 Spacer(minLength: 8)
-                Text(current)
-                    .font(.system(size: 22, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                Text(unit).font(.caption).foregroundColor(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(current)
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                    Text(unit).font(.caption2)
+                }
+                .foregroundColor(tint)
+                .padding(.horizontal, 9).padding(.vertical, 3)
+                .background(Capsule().fill(tint.opacity(0.13)))
             }
-            LineChart(values: values, color: color, fixedMax: fixedMax, zeroBased: zeroBased)
-                .frame(height: 112)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.05)))
-            if !footnote.isEmpty {
-                Text(footnote).font(.caption2).foregroundColor(.secondary)
+
+            MultiLineChart(series: series, fixedMax: fixedMax, zeroBased: zeroBased,
+                           refLine: refLine, axisDigits: axisDigits, axisSuffix: axisSuffix)
+                .frame(height: 132)
+
+            if !legend.isEmpty {
+                HStack(spacing: 10) {
+                    ForEach(legend) { item in
+                        HStack(spacing: 3) {
+                            Circle().fill(item.color).frame(width: 6, height: 6)
+                            Text(item.label).font(.system(size: 9))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+                .lineLimit(1)
             }
         }
         .padding(14)
@@ -115,12 +252,18 @@ struct MetricCard: View {
     let title: String
     let value: String
     let unit: String
-    let subtitle: String
+    let detail: String
+    let range: String
     var color: Color = .primary
+    var dot: Color = .orange
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.caption).foregroundColor(.secondary)
+            HStack {
+                Text(title).font(.caption).foregroundColor(.secondary)
+                Spacer()
+                Circle().fill(dot).frame(width: 6, height: 6)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
                     .font(.system(size: 30, weight: .semibold, design: .rounded))
@@ -130,7 +273,8 @@ struct MetricCard: View {
                     .minimumScaleFactor(0.7)
                 Text(unit).font(.caption).foregroundColor(.secondary)
             }
-            Text(subtitle).font(.caption2).foregroundColor(.secondary).lineLimit(2)
+            Text(detail).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+            Text(range).font(.caption2).foregroundColor(.secondary.opacity(0.8)).lineLimit(1)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
