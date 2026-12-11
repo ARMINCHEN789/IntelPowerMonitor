@@ -115,6 +115,7 @@ Important
 
 Full documentation is in the source archive (README.md and docs/).
 EOF
+python3 -c 'import io,sys; p=sys.argv[1]; s=io.open(p,encoding="utf-8").read(); io.open(p,"w",encoding="utf-8").write(s.replace("IntelPowerMonitor 0.1.1","IntelPowerMonitor "+sys.argv[2],1))' "$STAGE/bin/INSTALL.txt" "$VER"
 
 (cd "$STAGE/bin" && zip -qr -X "$BIN_ZIP" .)
 if unzip -Z1 "$BIN_ZIP" | grep -E '(^|/)backup/|config\.plist\.efi|\.DS_Store|/Users/'; then

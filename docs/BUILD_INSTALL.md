@@ -148,7 +148,7 @@ sudo open build/IntelPowerMonitor.app   # 或 sudo 直接运行 .app/Contents/Ma
 ./build/bin/ipm-cli --selftest
 
 # Intel PCM 官方后端
-./pcm-sensor-server &
+sudo ./pcm-sensor-server -d -l 127.0.0.1 -p 9738
 ./build/bin/ipm-cli -b pcm --pcm-url http://127.0.0.1:9738 -i 500 --json
 
 # 真机

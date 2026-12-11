@@ -12,7 +12,22 @@
 extern "C" {
 #endif
 
-#define IPM_VERSION_STRING "0.1.1"
+#define IPM_VERSION_STRING "0.2.0"
+
+// Maximum logical CPUs carried in a single sample (covers current client parts).
+#define IPM_MAX_CORES 64
+
+// Per-logical-core telemetry. Values are -1 when the active backend cannot
+// provide that field; the UI must show N/A instead of inventing a number.
+typedef struct ipm_core_sample {
+    uint32_t id;              // logical processor index
+    uint32_t type;            // core type: 0x40 P, 0x20 E, 0x10 LP-E
+    double   freq_ghz;        // IA32_PERF_STATUS ratio
+    double   temp_c;          // IA32_THERM_STATUS vs TjMax
+    double   util_pct;        // APERF/MPERF delta over the sampling interval
+    double   ipc;             // retired instructions / core cycle (PMC)
+    double   l2_hit_pct;      // TMA L2 hit ratio (PMC)
+} ipm_core_sample;
 
 // Which fields in ipm_sample are populated by the current machine.
 #define IPM_DOMAIN_PACKAGE  (1u << 0)
@@ -26,6 +41,22 @@ extern "C" {
 #define IPM_DOMAIN_CSTATE   (1u << 8)
 #define IPM_DOMAIN_THROTTLE (1u << 9)
 #define IPM_DOMAIN_TOPOLOGY (1u << 10)
+#define IPM_DOMAIN_PERCORE  (1u << 11)
+
+// Per-field validity for C-state residency counters. Bit i matches the i-th
+// MSR probed by the sampler; only rows readable on this CPU are set, so the UI
+// can add/remove rows instead of showing a fake 0% for a state that does not
+// exist. Keep in sync with kCStateMsr[] in src/sampler.cpp.
+#define IPM_CSTATE_PKG_C2   (1u << 0)
+#define IPM_CSTATE_PKG_C3   (1u << 1)
+#define IPM_CSTATE_PKG_C6   (1u << 2)
+#define IPM_CSTATE_PKG_C7   (1u << 3)
+#define IPM_CSTATE_CORE_C3  (1u << 4)
+#define IPM_CSTATE_CORE_C6  (1u << 5)
+#define IPM_CSTATE_CORE_C7  (1u << 6)
+#define IPM_CSTATE_PKG_C8   (1u << 7)
+#define IPM_CSTATE_PKG_C9   (1u << 8)
+#define IPM_CSTATE_PKG_C10  (1u << 9)
 
 enum ipm_backend {
     IPM_BACKEND_AUTO = 0, // kext -> PCM; never falls back to simulated data
@@ -92,7 +123,9 @@ typedef struct ipm_sample {
 
     // --- residency ------------------------------------------------------
     double pkg_c2, pkg_c3, pkg_c6, pkg_c7;
+    double pkg_c8, pkg_c9, pkg_c10;
     double core_c3, core_c6, core_c7;
+    uint32_t cstate_valid;        // mask of IPM_CSTATE_* fields
 
     // --- throttling -----------------------------------------------------
     uint32_t throttle_bits;       // live status bits of MSR 0x64F
@@ -100,6 +133,10 @@ typedef struct ipm_sample {
 
     // --- topology -------------------------------------------------------
     uint32_t p_cores, e_cores, lp_e_cores, threads;
+
+    // --- per-logical-core telemetry (IPM_DOMAIN_PERCORE) ----------------
+    uint32_t percore_count;
+    ipm_core_sample percore[IPM_MAX_CORES];
 
     uint32_t valid;               // bitmask of IPM_DOMAIN_*
 } ipm_sample;

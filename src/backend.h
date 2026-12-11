@@ -97,6 +97,21 @@ public:
     // stay consistent with the topology it reports.
     virtual bool hasCoreTypeHints() const { return false; }
     virtual uint32_t coreTypeHint(uint32_t core) const { (void)core; return 0; }
+    // Optional synthetic per-core metrics for the simulated backend. Real
+    // hardware leaves these unset (-1 in ipm_sample) because IPC / L2 hits
+    // require performance counters that are deliberately not in the kext MSR
+    // whitelist. Returns false when the backend cannot provide them.
+    virtual bool simulatedPerCore(uint32_t core, double *utilPct, double *ipc, double *l2HitPct) const
+    { (void)core; (void)utilPct; (void)ipc; (void)l2HitPct; return false; }
+    // Optional IPC (PMC) support: arm/disable the two architectural fixed
+    // counters (INST_RETIRED.ANY / CPU_CLK_UNHALTED.CORE) on the CALLING
+    // logical CPU. The sampler binds thread affinity before calling, so the
+    // implementation must program/read registers that execute on the current
+    // core. Returns the previous IA32_PERF_GLOBAL_CTRL so the caller can
+    // restore the OS's original programming on disarm. Backends without PMC
+    // support return false.
+    virtual bool pmcControl(bool arm, uint64_t *prevGlobalCtrl)
+    { (void)arm; (void)prevGlobalCtrl; return false; }
 };
 
 MsrAccess *createKextAccess();

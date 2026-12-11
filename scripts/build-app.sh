@@ -43,6 +43,7 @@ xcrun swiftc -swift-version 5 -parse-as-library -O \
     "$SRC/LanguagePack+English.swift" \
     "$SRC/PrivilegedLauncher.swift" \
     "$SRC/Charts.swift" \
+    "$SRC/DashboardTheme.swift" \
     "$SRC/CpuTableSheet.swift" \
     "$SRC/ContentView.swift" \
     "$LIB" \

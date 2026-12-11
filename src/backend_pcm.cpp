@@ -109,7 +109,7 @@ static bool httpGet(const std::string &url, std::string *body, std::string *err)
     }
 
     std::string req = "GET " + path + " HTTP/1.0\r\nHost: " + host +
-                      "\r\nUser-Agent: IntelPowerMonitor/0.1.1\r\nConnection: close\r\n\r\n";
+                      "\r\nUser-Agent: IntelPowerMonitor/0.2.0\r\nConnection: close\r\n\r\n";
     if (send(fd, req.data(), req.size(), 0) != static_cast<ssize_t>(req.size())) {
         if (err) *err = std::string("send failed: ") + strerror(errno);
         close(fd);

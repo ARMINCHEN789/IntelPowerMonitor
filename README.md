@@ -1,17 +1,33 @@
-# IntelPowerMonitor 0.1.1
+# IntelPowerMonitor 0.2.0
 
 > **项目简介**：实时监控基于 Intel 各平台 CPU 的功耗、负载、频率、温度等情况 ·
 > 评估笔记本电脑、台式机上的电源信息。
-> 当前版本覆盖 Intel 第 12 代 Core（Alder Lake）→ 最新一代（Panther Lake / Wildcat Lake）
+> 当前版本覆盖 Intel 第 7 代 Core（Kaby Lake）→ 最新一代
 > **客户端** CPU（笔记本 / 台式机）；Xeon 等数据中心 CPU 不在支持范围。
+
+## 0.2.0 更新速览
+
+- **IPC 进入内核驱动**：kext 0.2.0 通过固定性能计数器在内核里计算逐核 IPC，
+  采样时临时启用、停止即恢复，普通用户免密码可用。
+- **CPU 支持扩展到第 7 代 → 最新一代**，C-state 驻留率按 CPU 动态增减（移动平台含 C8/C9/C10）。
+- **封装功耗计算修复**：纯 64 位整数运算 + sysctl 双调用缓存，
+  修复 kext 被内核静默丢弃与 `pkg_mw=0` 两处关键缺陷。
+- **瞬时频率钳制**：按 `TURBO_RATIO_LIMIT 0x1AD` 钳制，不再出现 8.7 GHz 幽灵频率。
+- **App ↔ kext 版本握手**：版本不匹配明确报错；两者版本锁定同步发布（均为 0.2.0）。
+- 逐核页移除 L2 字样；采样间隔 1/2/5 秒（默认 2 秒）；菜单栏常驻；主题跟随系统。
+
+详细说明见 [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md)。
+
+| 真机总览（i7-12700H） | 真机逐核 IPC |
+|:---:|:---:|
+| [![总览 · 真机读数](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/08-overview-zh.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/08-overview-zh.png) | [![核心页 · 真机 IPC](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/09-percore-zh.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/09-percore-zh.png) |
 
 | 中文仪表盘 | English UI |
 |:---:|:---:|
 | [![中文仪表盘](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/04-dashboard-zh.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/04-dashboard-zh.png) | [![English dashboard](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/05-dashboard-en.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/05-dashboard-en.png) |
-| [![中文 CPU 支持表](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/06-cpu-table-zh.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/06-cpu-table-zh.png) | [![English CPU support table](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/07-cpu-table-en.png)](https://github.com/ARMINCHEN789/IntelPowerMonitor/blob/main/screenshots/07-cpu-table-en.png) |
 
-*界面速览（点击看原图）· v0.1.1 界面，离屏渲染，数值为 `demo` 后端生成的示例数据，
-仅用于展示排版与解码链路，不代表真机 MSR 读数。*
+*界面速览（点击看原图）· 08 / 09 为 **i7-12700H 真机实时读数**（kext 0.2.0 已加载）；
+04–07 为离屏渲染的排版示例（`demo` 后端示例数据，不代表真机 MSR 读数）。*
 
 ## 界面预览
 
@@ -120,7 +136,7 @@ sudo ./build/bin/ipm-cli -b kext -i 100 --csv > power.csv
 sudo ./build/bin/ipm-cli -b kext --info
 
 # 走 Intel 官方 PCM
-./pcm-sensor-server &
+sudo ./pcm-sensor-server -d -l 127.0.0.1 -p 9738
 ./build/bin/ipm-cli -b pcm --pcm-url http://127.0.0.1:9738 -i 500 --json
 
 # 完整 CPU 支持表

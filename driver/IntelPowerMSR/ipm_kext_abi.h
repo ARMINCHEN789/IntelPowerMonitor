@@ -8,7 +8,7 @@
 #define IPM_KEXT_USERCLIENT_CLASS   "IntelPowerMSRUserClient"
 #define IPM_KEXT_PROVIDER_CLASS     "IOResources"
 #define IPM_KEXT_BUNDLE_ID          "cn.aming.driver.IntelPowerMSR"
-#define IPM_KEXT_VERSION            0x00010000u  // 0.1.0
+#define IPM_KEXT_VERSION            0x00020000u  // 0.2.0
 
 // IOUserClient selectors (IOConnectCallScalarMethod)
 enum {
@@ -23,7 +23,13 @@ enum {
     kIPMSelectorProbe = 2,
     //  output scalarOutput[0] = driver ABI version
     //         scalarOutput[1] = kernel-reported logical CPU count
-    kIPMSelectorCount = 3
+    kIPMSelectorPmcArm = 3,
+    //  input  scalarInput[0] = 1 arm / 0 disarm (calling logical CPU)
+    //         scalarInput[1..2] (disarm only, optional) previous
+    //                             IA32_PERF_GLOBAL_CTRL low/high to restore
+    //  output scalarOutput[0] = low  32 bits of previous GLOBAL_CTRL
+    //         scalarOutput[1] = high 32 bits of previous GLOBAL_CTRL
+    kIPMSelectorCount = 4
 };
 
 #endif // IPM_KEXT_ABI_H

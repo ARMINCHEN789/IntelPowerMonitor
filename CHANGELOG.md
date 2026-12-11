@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.0 — IPC 入核 + 功耗链路修复 + 第 7 代起全支持（2026-12-11）
+
+- **IPC 进内核驱动**：IntelPowerMSR.kext 0.2.0 新增 PMC 模块，用固定计数器
+  `0x309 / 0x30A` 在内核计算逐核 IPC（`kIPMSelectorPmcArm` selector）；
+  采样时 arm、停止即 disarm 还原，只读、无 PMI、普通用户免密码。
+  App（sampler `pmcArmAll/pmcDisarmAll` + ScopedAffinity）与 CLI/自检同步接入。
+- **CPU 支持 7 代 → 最新**：`cpu_db` / `cpu_models.h` 增加 KBL/CML/ICL/TGL/RKL 条目，
+  kext `isClientModel()` 白名单同步；桌面型号禁用 PKG C8-C10（`pkgDeepCStatesAllowed()`）。
+- **C-state 动态化**：C ABI 增加 `cstate_valid` 位掩码与 `pkg_c8/c9/c10`，
+  UI 按有效位动态生成驻留率行，状态栏摘要同步。
+- **功耗修复（关键）**：pkg 功耗改纯 64 位整数 `mW = dE * (1e12 >> u) / dNs`
+  ——此前 128 位除法引入 `___udivti3` 未定义符号，kext 开机链接失败被内核静默丢弃；
+  修复 sysctl「探大小+取数据」双调用导致 `pkg_mw=0`（结果缓存 + 采样限流）。
+  sysctl 文本格式只增不改，下游（ROG 控制中心）向后兼容。
+- **频率钳制**：probe 读 `TURBO_RATIO_LIMIT 0x1AD` 取最大睿频比，
+  钳制瞬时/有效/逐核频率，消除唤醒瞬间 8.7 GHz 幽灵读数。
+- **版本握手**：App 连接 kext 先校验 `IPM_KEXT_VERSION`（0x00020000），
+  不匹配报 `IPM_ERR_KEXT_ABI`；App 与 kext 版本锁定同步 0.2.0。
+- **界面**：逐核页移除 L2 字样（无数据源不再展示占位）；采样间隔 1/2/5 秒默认 2 秒；
+  菜单栏常驻；主题跟随系统。
+- **验证**：自检 39/39 通过；i7-12700H 真机验证 kext 加载、逐核 IPC、
+  频率 3.7–4.4 GHz、sysctl 功耗、第三方控制中心功耗显示。
+- 新增真机截图 08（总览）/ 09（逐核 IPC）；RELEASE_NOTES.md 重写为 0.2.0 中英双语。
+
 ## 0.1.1 发布打包与中英发布说明（2026-12-08）
 
 - 新增 `docs/RELEASE_NOTES.md`：GitHub Releases 说明改为**中英双语**（中文在前、英文在后），

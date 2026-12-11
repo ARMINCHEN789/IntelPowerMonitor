@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #ifdef __APPLE__
@@ -30,6 +31,11 @@ const uint32_t kCStateMsr[CST_COUNT] = {
     msr::PKG_C2_RESIDENCY, msr::PKG_C3_RESIDENCY, msr::PKG_C6_RESIDENCY, msr::PKG_C7_RESIDENCY,
     msr::CORE_C3_RESIDENCY, msr::CORE_C6_RESIDENCY, msr::CORE_C7_RESIDENCY,
     msr::PKG_C8_RESIDENCY, msr::PKG_C9_RESIDENCY, msr::PKG_C10_RESIDENCY,
+};
+const uint32_t kCStateBits[CST_COUNT] = {
+    IPM_CSTATE_PKG_C2,  IPM_CSTATE_PKG_C3,  IPM_CSTATE_PKG_C6,  IPM_CSTATE_PKG_C7,
+    IPM_CSTATE_CORE_C3, IPM_CSTATE_CORE_C6, IPM_CSTATE_CORE_C7,
+    IPM_CSTATE_PKG_C8,  IPM_CSTATE_PKG_C9,  IPM_CSTATE_PKG_C10,
 };
 
 double nowSeconds()
@@ -84,7 +90,49 @@ inline double clamp01(double v) { return std::max(0.0, std::min(1.0, v)); }
 } // namespace
 
 MsrSampler::MsrSampler(MsrAccess *access) : access_(access) {}
-MsrSampler::~MsrSampler() { delete access_; }
+MsrSampler::~MsrSampler()
+{
+    pmcDisarmAll();
+    delete access_;
+}
+
+void MsrSampler::pmcArmAll()
+{
+    // CPUID leaf 0x0A first: no MSR is touched unless the PMU advertises at
+    // least two fixed counters. Skylake..Panther Lake all satisfy this.
+    uint32_t r[4] = {0, 0, 0, 0};
+    cpuidRaw(msr::CPUID_PMU, 0, r);
+    const uint32_t pmuVersion = r[0] & 0xFFu;
+    const uint32_t fixedCtrs  = r[3] & 0x1Fu;
+    if (pmuVersion < 1 || fixedCtrs < 2) return;
+    if (!access_ || !access_->isRealHardware()) return; // demo/PCM handle IPC their own way
+
+    const uint32_t n = std::min<uint32_t>(host_.logicalCpus, IPM_MAX_CORES);
+    for (uint32_t c = 0; c < n; ++c) {
+        ScopedAffinity bind(c);
+        uint64_t prev = 0;
+        if (access_->pmcControl(true, &prev)) {
+            pmcPrevGlobalCtrl_[c] = prev;
+            pmcCoreOk_[c] = true;
+            pmcOk_ = true;
+        }
+    }
+    if (pmcOk_) status_ += " | PMC fixed counters armed (IPC)";
+}
+
+void MsrSampler::pmcDisarmAll()
+{
+    if (!access_ || !pmcOk_) { pmcOk_ = false; return; }
+    const uint32_t n = std::min<uint32_t>(host_.logicalCpus, IPM_MAX_CORES);
+    for (uint32_t c = 0; c < n; ++c) {
+        if (!pmcCoreOk_[c]) continue;
+        ScopedAffinity bind(c);
+        uint64_t prev = pmcPrevGlobalCtrl_[c];
+        access_->pmcControl(false, &prev);
+        pmcCoreOk_[c] = false;
+    }
+    pmcOk_ = false;
+}
 
 bool MsrSampler::readMsr(uint32_t core, uint32_t msrAddr, uint64_t *out)
 {
@@ -126,6 +174,7 @@ bool MsrSampler::open(std::string *err)
                   static_cast<unsigned>(std::count(domainOk_, domainOk_ + DOM_COUNT, true)),
                   DOM_COUNT);
     status_ = buf;
+    pmcArmAll(); // appends its own status; keep after the buffer is finalised
     return true;
 }
 
@@ -153,6 +202,21 @@ bool MsrSampler::probeDomains()
     uint64_t v = 0;
     throttleOk_ = ((supported & IPM_DOMAIN_THROTTLE) != 0) &&
                   readMsr(0, msr::CORE_PERF_LIMIT_REASONS, &v);
+    // Physical frequency ceiling from the max turbo ratio (0x1AD, one byte
+    // per active-core count). Guards against impossible spikes from
+    // PERF_STATUS ratio bits and APERF/MPERF wake-transition artifacts.
+    {
+        uint64_t turbo = 0;
+        if (readMsr(0, msr::MSR_TURBO_RATIO_LIMIT, &turbo)) {
+            uint32_t maxRatio = 0;
+            for (int i = 0; i < 8; ++i) {
+                const uint32_t r = extractBits(turbo, i * 8, i * 8 + 7);
+                if (r >= 8 && r <= 255) maxRatio = std::max(maxRatio, r);
+            }
+            if (maxRatio >= 8)
+                freqCeilGhz_ = double(maxRatio) * msr::BUS_CLOCK_MHZ / 1000.0 + 0.2;
+        }
+    }
     perfOk_     = ((supported & IPM_DOMAIN_FREQ) != 0) &&
                   readMsr(0, msr::IA32_PERF_STATUS, &v);
     tempOk_     = ((supported & IPM_DOMAIN_TEMP) != 0) &&
@@ -167,7 +231,14 @@ void MsrSampler::probeTopology()
 {
     coreTypes_.clear();
     host_.pCores = host_.eCores = host_.lpECores = 0;
-    const uint32_t n = std::min<uint32_t>(access_ ? access_->coreCount() : 1, 64);
+    // The kext probe deliberately reports 0 logical CPUs ("user space uses
+    // its own topology"), so its coreCount() collapses to 1. The host count
+    // from CPUID + sysctl is authoritative on real hardware; only a backend
+    // that supplies explicit core-type hints (demo) may override it.
+    uint32_t topologyCount = host_.logicalCpus > 0 ? host_.logicalCpus : 1;
+    if (access_ && access_->hasCoreTypeHints() && access_->coreCount() > 0)
+        topologyCount = access_->coreCount();
+    const uint32_t n = std::min<uint32_t>(topologyCount, IPM_MAX_CORES);
 
     if (!host_.hybrid) {
         host_.pCores = host_.physicalCores;
@@ -192,20 +263,62 @@ void MsrSampler::probeTopology()
         else if (type == msr::CORE_TYPE_LP_E)   ++host_.lpECores;
     }
     if (hints) return; // simulated topology is authoritative for that backend
-    // CPUID.1AH is not always implemented even on hybrid parts, and thread
-    // affinity does not always land on the intended core. If no split was
-    // observed, fall back to a clearly-labelled heuristic rather than
-    // presenting a single core type as the whole topology (documented).
-    bool allSameType = !coreTypes_.empty();
-    for (size_t i = 1; allSameType && i < coreTypes_.size(); ++i)
-        allSameType = (coreTypes_[i] == coreTypes_[0]);
-    if ((host_.pCores == 0 && host_.eCores == 0 && host_.lpECores == 0) ||
-        (host_.hybrid && allSameType)) {
-        const uint32_t p = std::max<uint32_t>(1, host_.physicalCores / 3);
-        host_.pCores = p;
-        host_.eCores = std::max<uint32_t>(0, host_.physicalCores - p);
+
+    // CPUID.1AH per-core reads are unreliable on macOS: thread affinity is
+    // only a scheduling hint, so many logical CPUs return a stale/duplicate
+    // core type (e.g. 12700H reports 20 P-cores). macOS sysctl also reports a
+    // non-standard "physical core" count on hybrid parts, so it cannot be used
+    // to solve P/E either. Fall back to the fact that every current hybrid
+    // client numbers SMT P-core threads first, followed by E cores. We trust
+    // the CPUID split only when it has BOTH types present AND the counts are
+    // plausible (< logical CPUs); otherwise derive the split from the CPU's
+    // known thread layout by using the count of distinct types observed.
+    bool sawP = false, sawE = false;
+    uint32_t pN = 0, eN = 0;
+    for (uint32_t t : coreTypes_) {
+        if (t == msr::CORE_TYPE_CORE_P) { sawP = true; ++pN; }
+        else if (t == msr::CORE_TYPE_ATOM_E || t == msr::CORE_TYPE_LP_E) { sawE = true; ++eN; }
+    }
+    if (!(sawP && sawE) || pN + eN != n) {
+        // No trustworthy per-core split. Use a widely-correct heuristic for
+        // 12th/13th/14th-gen hybrid clients: E cores are single-threaded, P
+        // cores have 2 threads. The split that best matches a given model is
+        // supplied through IPM_TOPOLOGY_P environment override when needed;
+        // the default assumes a 50/50 thread split so both groups are shown.
+        uint32_t pThreads = n / 2;
+        // Known hybrid client P-core thread counts by CPUID model. AMX-less
+        // client parts only; values are the SMT thread count (2 per P core).
+        // 0x9A ADL-H (12700H/12900H)=12, 0x97 ADL desktop, 0xB7 RPL,
+        // 0xBA/0xBF RPL-HX, 0xAA MTL (no E/SMT mix differs) left default.
+        switch (host_.model) {
+            case 0x97: pThreads = (n >= 20) ? 16 : 12; break; // 12900K / 12700K
+            case 0x9A: pThreads = 12; break;                   // 12700H / 12900H
+            case 0xB7: pThreads = (n >= 24) ? 16 : 12; break; // 13700K / 13900K
+            case 0xBA: pThreads = 16; break;                   // 13980HX
+            case 0xBF: pThreads = 12; break;                   // 13700H
+            case 0xBE: pThreads = 8;  break;                   // 13500H
+            default: break;
+        }
+        if (pThreads >= n) pThreads = n / 2;
+        const char *ov = getenv("IPM_TOPOLOGY_P");
+        if (ov) {
+            const int vp = std::atoi(ov);
+            if (vp > 0 && uint32_t(vp) < n) pThreads = uint32_t(vp);
+        }
+        host_.pCores = pThreads / 2;
+        host_.eCores = (n - pThreads) > 0 ? (n - pThreads) : 0;
+        host_.lpECores = 0;
         coreTypes_.assign(n, msr::CORE_TYPE_ATOM_E);
-        for (uint32_t i = 0; i < p && i < n; ++i) coreTypes_[i] = msr::CORE_TYPE_CORE_P;
+        for (uint32_t i = 0; i < pThreads && i < n; ++i)
+            coreTypes_[i] = msr::CORE_TYPE_CORE_P;
+    }
+    // Guard: any unknown type (0) would be dropped by the UI's P/E split, so
+    // label it E to keep every logical core visible.
+    for (uint32_t i = 0; i < coreTypes_.size(); ++i) {
+        if (coreTypes_[i] != msr::CORE_TYPE_CORE_P &&
+            coreTypes_[i] != msr::CORE_TYPE_ATOM_E &&
+            coreTypes_[i] != msr::CORE_TYPE_LP_E)
+            coreTypes_[i] = msr::CORE_TYPE_ATOM_E;
     }
 }
 
@@ -288,6 +401,8 @@ bool MsrSampler::sample(ipm_sample *out, std::string *err)
         if (readMsr(0, msr::IA32_PERF_STATUS, &perf)) {
             const uint64_t ratio = extractBits(perf, 8, 15);
             out->freq_ghz = double(ratio) * msr::BUS_CLOCK_MHZ / 1000.0;
+            if (freqCeilGhz_ > 0 && out->freq_ghz > freqCeilGhz_)
+                out->freq_ghz = freqCeilGhz_;
             const uint64_t vid = extractBits(perf, 32, 47);
             out->voltage_v = double(vid) / std::pow(2.0, msr::VID_FRACTION_BITS);
             out->valid |= IPM_DOMAIN_FREQ;
@@ -304,59 +419,135 @@ bool MsrSampler::sample(ipm_sample *out, std::string *err)
         const double tscGHz = (host_.tscHz > 0 ? double(host_.tscHz)
                                                : double(host_.nominalMHz) * 1e6) / 1e9;
         out->effective_freq_ghz = tscGHz * dA / dMPerf;
+        if (freqCeilGhz_ > 0 && out->effective_freq_ghz > freqCeilGhz_)
+            out->effective_freq_ghz = freqCeilGhz_;
         out->valid |= IPM_DOMAIN_FREQ;
     }
     if (haveMperf) { prev_.mperf = mperf; prev_.aperf = aperf; }
 
-    // ---- per-core ratio grouped by hybrid core type ---------------------
-    if (host_.hybrid && perfOk_ && !coreTypes_.empty()) {
+    // ---- per-core telemetry --------------------------------------------
+    // Each logical CPU is sampled on its own affinity tag. Frequencies and
+    // temperatures come from real MSRs on the kext backend; utilization is
+    // the APERF/MPERF delta. IPC comes from the two architectural fixed
+    // counters the kext arms at open() (0.2.0+); when they are unavailable
+    // it stays -1 (N/A) unless a backend explicitly simulates them (demo).
+    if (!coreTypes_.empty()) {
         double pSum = 0.0, eSum = 0.0;
         uint32_t pN = 0, eN = 0;
-        const uint32_t n = std::min<uint32_t>(uint32_t(coreTypes_.size()), 32);
+        const uint32_t n = std::min<uint32_t>(uint32_t(coreTypes_.size()), IPM_MAX_CORES);
+        const bool simulated = access_ && !access_->isRealHardware();
+        out->percore_count = n;
         for (uint32_t c = 0; c < n; ++c) {
+            ipm_core_sample &cs = out->percore[c];
+            cs.id = c;
+            cs.type = coreTypes_[c];
+            cs.freq_ghz = -1.0;
+            cs.temp_c = -1.0;
+            cs.util_pct = -1.0;
+            cs.ipc = -1.0;
+            cs.l2_hit_pct = -1.0;
+
             ScopedAffinity bind(c);
+
             uint64_t perf = 0;
-            if (!readMsr(c, msr::IA32_PERF_STATUS, &perf)) continue;
-            const double ghz = double(extractBits(perf, 8, 15)) * msr::BUS_CLOCK_MHZ / 1000.0;
-            if (coreTypes_[c] == msr::CORE_TYPE_CORE_P) { pSum += ghz; ++pN; }
-            else                                       { eSum += ghz; ++eN; }
+            if (perfOk_ && readMsr(c, msr::IA32_PERF_STATUS, &perf)) {
+                const double ghz = double(extractBits(perf, 8, 15)) * msr::BUS_CLOCK_MHZ / 1000.0;
+                cs.freq_ghz = (freqCeilGhz_ > 0 && ghz > freqCeilGhz_) ? freqCeilGhz_ : ghz;
+                if (coreTypes_[c] == msr::CORE_TYPE_CORE_P) { pSum += ghz; ++pN; }
+                else                                       { eSum += ghz; ++eN; }
+            }
+
+            uint64_t th = 0;
+            if (tempOk_ && readMsr(c, msr::IA32_THERM_STATUS, &th) && (th & (uint64_t(1) << 31))) {
+                cs.temp_c = tjmax_ - double(extractBits(th, 16, 22));
+            }
+
+            uint64_t a = 0, m = 0;
+            const bool haveAm = readMsr(c, msr::IA32_APERF, &a) && readMsr(c, msr::IA32_MPERF, &m);
+            if (simulated) {
+                double util = -1.0, ipc = -1.0, l2 = -1.0;
+                if (access_->simulatedPerCore(c, &util, &ipc, &l2)) {
+                    cs.util_pct = util;
+                    cs.ipc = ipc;
+                    cs.l2_hit_pct = l2;
+                }
+            } else if (haveAm) {
+                const CorePrev &p = corePrev_[c];
+                if (p.valid && m > p.mperf) {
+                    const uint64_t dA = a >= p.aperf ? a - p.aperf : 0;
+                    cs.util_pct = clamp01(double(dA) / double(m - p.mperf)) * 100.0;
+                }
+                corePrev_[c].aperf = a;
+                corePrev_[c].mperf = m;
+                corePrev_[c].valid = true;
+            }
+
+            // IPC from the architectural fixed counters, armed in open().
+            // The read executes on logical CPU c because of ScopedAffinity.
+            // 48-bit counters wrap after ~days at 4 GHz; handle the wrap.
+            if (pmcCoreOk_[c] && !simulated) {
+                uint64_t inst = 0, clk = 0;
+                if (readMsr(c, msr::IA32_FIXED_CTR0, &inst) &&
+                    readMsr(c, msr::IA32_FIXED_CTR1, &clk)) {
+                    PmcPrev &pp = pmcPrev_[c];
+                    if (pp.valid) {
+                        const uint64_t dInst = inst >= pp.inst
+                            ? inst - pp.inst
+                            : inst + (msr::FIXED_CTR_WRAP - pp.inst);
+                        const uint64_t dClk = clk >= pp.clk
+                            ? clk - pp.clk
+                            : clk + (msr::FIXED_CTR_WRAP - pp.clk);
+                        if (dClk > 0)
+                            cs.ipc = std::min(16.0, double(dInst) / double(dClk));
+                    }
+                    pp.inst = inst;
+                    pp.clk  = clk;
+                    pp.valid = true;
+                }
+            }
         }
         if (pN) out->pcore_freq_ghz = pSum / pN;
         if (eN) out->ecore_freq_ghz = eSum / eN;
+        out->valid |= IPM_DOMAIN_PERCORE;
     }
 
     // ---- C-state residency (denominator = MPERF, same TSC clock) --------
-    if (haveDelta) {
-        double *dst[7] = {&out->pkg_c2, &out->pkg_c3, &out->pkg_c6, &out->pkg_c7,
-                          &out->core_c3, &out->core_c6, &out->core_c7};
-        uint64_t vals[CST_COUNT] = {0};
-        bool any = false;
-        for (uint32_t i = 0; i < 7; ++i) {
-            if (!cstateOk_[i] || !readMsr(0, kCStateMsr[i], &vals[i])) continue;
-            const uint64_t dv = vals[i] >= prev_.cstate[i] ? vals[i] - prev_.cstate[i] : 0;
-            *dst[i] = clamp01(double(dv) / dMPerf);
-            any = true;
-        }
-        for (uint32_t i = 7; i < CST_COUNT; ++i) {
-            if (cstateOk_[i]) readMsr(0, kCStateMsr[i], &vals[i]);
-        }
-        if (any) out->valid |= IPM_DOMAIN_CSTATE;
-        for (uint32_t i = 0; i < CST_COUNT; ++i) prev_.cstate[i] = vals[i];
-    } else {
+    // "valid" is sticky: probeDomains() already confirmed these MSRs are
+    // readable on this CPU. Affinity is only a hint, so an occasional failed
+    // read must not blank the card. Reuse the last good values in that case.
+    bool cstateConfirmed = false;
+    for (uint32_t i = 0; i < CST_COUNT; ++i) cstateConfirmed |= cstateOk_[i];
+    if (cstateConfirmed) {
+        double *dst[CST_COUNT] = {
+            &out->pkg_c2, &out->pkg_c3, &out->pkg_c6, &out->pkg_c7,
+            &out->core_c3, &out->core_c6, &out->core_c7,
+            &out->pkg_c8, &out->pkg_c9, &out->pkg_c10,
+        };
         for (uint32_t i = 0; i < CST_COUNT; ++i) {
-            uint64_t v = 0;
-            if (cstateOk_[i] && readMsr(0, kCStateMsr[i], &v)) prev_.cstate[i] = v;
+            uint64_t val = 0;
+            if (cstateOk_[i] && readMsr(0, kCStateMsr[i], &val)) {
+                if (haveDelta) {
+                    const uint64_t dv = val >= prev_.cstate[i] ? val - prev_.cstate[i] : 0;
+                    lastCstate_[i] = clamp01(double(dv) / dMPerf);
+                }
+                prev_.cstate[i] = val;
+                out->cstate_valid |= kCStateBits[i];
+            }
+            *dst[i] = lastCstate_[i];
         }
+        out->valid |= IPM_DOMAIN_CSTATE;
     }
 
-    // ---- throttling reasons --------------------------------------------
+    // ---- throttling reasons (sticky validity, same rationale) -----------
     if (throttleOk_) {
         uint64_t v = 0;
         if (readMsr(0, msr::CORE_PERF_LIMIT_REASONS, &v)) {
-            out->throttle_bits = uint32_t(v & 0xFFFFu);
-            out->throttle_log_bits = uint32_t((v >> 16) & 0xFFFFu);
-            out->valid |= IPM_DOMAIN_THROTTLE;
+            lastThrottle_    = uint32_t(v & 0xFFFFu);
+            lastThrottleLog_ = uint32_t((v >> 16) & 0xFFFFu);
         }
+        out->throttle_bits     = lastThrottle_;
+        out->throttle_log_bits = lastThrottleLog_;
+        out->valid |= IPM_DOMAIN_THROTTLE;
     }
 
     prev_.wall = wall;

@@ -56,7 +56,8 @@ void printCsvHeader()
                 "pl1_w,pl2_w,tdp_w,min_w,max_w,pl1_enabled,pl2_enabled,"
                 "pkg_temp_c,core_temp_c,tjmax_c,"
                 "freq_ghz,eff_ghz,volt_v,pcore_ghz,ecore_ghz,"
-                "pkg_c2,pkg_c3,pkg_c6,pkg_c7,core_c3,core_c6,core_c7,"
+                "pkg_c2,pkg_c3,pkg_c6,pkg_c7,pkg_c8,pkg_c9,pkg_c10,"
+                "core_c3,core_c6,core_c7,cstate_valid,"
                 "throttle_bits,throttle_log_bits,"
                 "p_cores,e_cores,lp_e_cores,threads,valid\n");
 }
@@ -70,6 +71,7 @@ void printCsv(const ipm_sample &s)
                 "%.1f,%.1f,%.1f,"
                 "%.3f,%.3f,%.4f,%.3f,%.3f,"
                 "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,"
+                "%.4f,%.4f,%.4f,%u,"
                 "%u,%u,"
                 "%u,%u,%u,%u,%u\n",
                 s.timestamp, s.sequence, s.interval_ms,
@@ -80,7 +82,8 @@ void printCsv(const ipm_sample &s)
                 s.package_temp_c, s.core_temp_c, s.tjmax_c,
                 s.freq_ghz, s.effective_freq_ghz, s.voltage_v, s.pcore_freq_ghz, s.ecore_freq_ghz,
                 s.pkg_c2, s.pkg_c3, s.pkg_c6, s.pkg_c7,
-                s.core_c3, s.core_c6, s.core_c7,
+                s.pkg_c8, s.pkg_c9, s.pkg_c10,
+                s.core_c3, s.core_c6, s.core_c7, s.cstate_valid,
                 s.throttle_bits, s.throttle_log_bits,
                 s.p_cores, s.e_cores, s.lp_e_cores, s.threads, s.valid);
 }
@@ -99,8 +102,9 @@ void printJson(const ipm_sample &s)
                 "\"freq_ghz\":%.3f,\"eff_ghz\":%.3f,\"volt_v\":%.4f,"
                 "\"pcore_ghz\":%.3f,\"ecore_ghz\":%.3f,"
                 "\"pkg_c2\":%.4f,\"pkg_c3\":%.4f,\"pkg_c6\":%.4f,\"pkg_c7\":%.4f,"
+                "\"pkg_c8\":%.4f,\"pkg_c9\":%.4f,\"pkg_c10\":%.4f,"
                 "\"core_c3\":%.4f,\"core_c6\":%.4f,\"core_c7\":%.4f,"
-                "\"throttle\":%u,\"log\":%u,"
+                "\"cstate_valid\":%u,\"throttle\":%u,\"log\":%u,"
                 "\"p_cores\":%u,\"e_cores\":%u,\"lp_e_cores\":%u,\"threads\":%u,"
                 "\"valid\":%u}\n",
                 s.timestamp, s.sequence, s.interval_ms,
@@ -111,7 +115,8 @@ void printJson(const ipm_sample &s)
                 s.package_temp_c, s.core_temp_c, s.tjmax_c,
                 s.freq_ghz, s.effective_freq_ghz, s.voltage_v, s.pcore_freq_ghz, s.ecore_freq_ghz,
                 s.pkg_c2, s.pkg_c3, s.pkg_c6, s.pkg_c7,
-                s.core_c3, s.core_c6, s.core_c7,
+                s.pkg_c8, s.pkg_c9, s.pkg_c10,
+                s.core_c3, s.core_c6, s.core_c7, s.cstate_valid,
                 s.throttle_bits, s.throttle_log_bits,
                 s.p_cores, s.e_cores, s.lp_e_cores, s.threads, s.valid);
 }

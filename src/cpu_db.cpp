@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Intel client CPU table, 12th Gen Core (2021) -> Panther Lake / Wildcat Lake.
+// Intel client CPU table, 7th Gen Core Kaby Lake (2016) -> Panther Lake / WCL.
 //
 // Model numbers are CPUID.01H:EAX[7:4] combined with EAX[19:16] (extended
 // model). They are taken literally from Intel PCM src/cpucounters.h:
@@ -28,6 +28,55 @@ constexpr const char *INTEL = "Intel public CPUID / datasheet";
 } // namespace
 
 static const CpuEntry kTable[] = {
+    // ---------------------------------------------------------------- 7th Gen
+    {6, 0x8E, "Kaby Lake / Whiskey Lake", "7th / 8th Gen Core", "Kaby Lake (Skylake perf.)",
+     "Mobile U/Y",
+     CPU_FLAG_CLIENT | CPU_FLAG_MSR_RAPL, CLIENT_BASE,
+     "KBL-U/Y (7th Gen) plus KBL-R and Whiskey Lake U parts (8th Gen i7-8550U / "
+     "i7-8565U share model 0x8E). Non-hybrid: physical cores = threads/2 with "
+     "Hyper-Threading. Client MSR RAPL and C-states identical to ADL layout.",
+     PCM},
+
+    {6, 0x9E, "Kaby Lake-S/H / Coffee Lake", "7th / 8th / 9th Gen Core", "Kaby Lake / Coffee Lake",
+     "Desktop / Mobile H",
+     CPU_FLAG_CLIENT | CPU_FLAG_MSR_RAPL, CLIENT_BASE,
+     "KBL-S/H (7th Gen) and CFL (8th/9th Gen desktop, e.g. i7-8700K / i9-9900K) "
+     "share CPUID model 0x9E. Same MSR RAPL / C-state plane. PKG C8/C9/C10 "
+     "residency MSRs are ULT/ULX-only, so the deep package states are not "
+     "probed on this model.", PCM},
+
+    // ---------------------------------------------------------------- 8th Gen low power
+    {6, 0xA6, "Comet Lake-U", "10th Gen Core", "Comet Lake (Skylake perf.)", "Mobile U",
+     CPU_FLAG_CLIENT | CPU_FLAG_MSR_RAPL, CLIENT_BASE,
+     "CML-U derivative (i5-10210U / i7-10510U family). PCM labels it CML_2. "
+     "14nm Skylake-derived cores; same MSR layout as KBL.", PCM},
+
+    // ---------------------------------------------------------------- 10th Gen
+    {6, 0xA5, "Comet Lake", "10th Gen Core", "Comet Lake (Skylake perf.)", "Desktop / Mobile H",
+     CPU_FLAG_CLIENT | CPU_FLAG_MSR_RAPL, CLIENT_BASE,
+     "CML-S desktop (i7-10700K) and CML-H mobile (i7-10870H). PCM::CML. "
+     "PKG C8/C9/C10 not probed: desktop/HL SKUs do not document them.", PCM},
+
+    {6, 0x7D, "Ice Lake", "10th Gen Core", "Sunny Cove", "Mobile U/Y",
+     CPU_FLAG_CLIENT | CPU_FLAG_MSR_RAPL, CLIENT_BASE,
+     "ICL-U 10nm client parts (i7-1065G7 family). PCM::ICL. Sunny Cove cores "
+     "with Iris Plus graphics on PP1. MSR RAPL/C-state plane unchanged.", PCM},
+
+    // ---------------------------------------------------------------- 11th Gen
+    {6, 0x8C, "Tiger Lake", "11th Gen Core", "Willow Cove", "Mobile U/H(35W)",
+     CPU_FLAG_CLIENT | CPU_FLAG_MSR_RAPL, CLIENT_BASE,
+     "TGL-U 10nm SuperFin (i7-1185G7 family). PCM::TGL. Last 10nm non-hybrid "
+     "client generation before ADL.", PCM},
+
+    {6, 0x8D, "Tiger Lake-H", "11th Gen Core", "Willow Cove", "Mobile H(45W)",
+     CPU_FLAG_CLIENT | CPU_FLAG_MSR_RAPL, CLIENT_BASE,
+     "TGL-H45 8-core parts (i7-11800H / i9-11980HK). PCM::TGL_1.", PCM},
+
+    {6, 0xA7, "Rocket Lake", "11th Gen Core", "Cypress Cove (backport)", "Desktop",
+     CPU_FLAG_CLIENT | CPU_FLAG_MSR_RAPL, CLIENT_BASE,
+     "RKL-S desktop (i9-11900K family). PCM::RKL. Cypress Cove = Sunny Cove "
+     "backport to 14nm. PKG C8/C9/C10 not documented for desktop, not probed.", PCM},
+
     // ---------------------------------------------------------------- 12th Gen
     {6, 0x97, "Alder Lake", "12th Gen Core", "Golden Cove / Gracemont", "Desktop / Mobile",
      CPU_FLAG_HYBRID | CPU_FLAG_CLIENT | CPU_FLAG_MSR_RAPL, CLIENT_BASE,

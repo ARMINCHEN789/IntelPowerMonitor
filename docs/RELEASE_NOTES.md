@@ -1,115 +1,91 @@
-# IntelPowerMonitor 0.1.1
+# IntelPowerMonitor 0.2.0
 
 实时监控 Intel 客户端 CPU 的功耗、负载、频率与温度，评估笔记本 / 台式机的电源表现。
-覆盖 **第 12 代 Core（Alder Lake）→ 最新一代（Panther Lake / Wildcat Lake）**，
-运行于 macOS（Hackintosh / OpenCore，x86_64）。Xeon 等数据中心 CPU 不在支持范围。
+覆盖 **第 7 代 Core（Kaby Lake）→ 最新一代**，运行于 macOS（Hackintosh / OpenCore，x86_64）。
+Xeon 等数据中心 CPU 不在支持范围。
 
 > 本页同时提供英文说明，见 [English](#english)。
 
-## 本次更新
+## 本次更新（0.2.0）
 
-### 1. 界面：按参考图重排仪表盘
+### 1. IPC 进入内核驱动（免密码、按需启用）
 
-- **4 张指标卡**统一为「标题 → 大数值 + 单位 → 实时说明 → 最低 · 平均 · 最高」，
-  右上角带颜色圆点与对应曲线同色：封装功耗（W）、核心频率（GHz）、封装温度（°C）、
-  利用率与能效（%）。
-- **4 张曲线图**统一为「标题 + 副标题 + 右上角数值胶囊 + 多序列曲线 + 左侧刻度 +
-  参考虚线 + 彩色圆点图例」：功耗变化、CPU 频率、封装与核心温度、CPU 利用率与能效。
-- 温度图的刻度固定为 0–100 °C，并以红色虚线标出**最高温度**（TjMax）上限；
-  频率图固定为 2.0–5.7 GHz 区间，避免曲线被压扁。
-- 底部状态栏改为真实读数：数据来源后端、累计能耗、DRAM、封装 C2/C3/C6/C7 驻留、
-  CPUID、最高温度。
+- `IntelPowerMSR.kext 0.2.0` 通过两个架构固定计数器
+  （`INST_RETIRED.ANY 0x309` / `CPU_CLK_UNHALTED.CORE 0x30A`）在内核里直接计算
+  **IPC（每周期指令数）**，App 与 CLI 都能读到逐核 IPC。
+- 计数器**只在采样期间临时启用**（PMC arm），停止采样立即恢复系统原状；
+  全程只读、不产生 PMI 中断、不写入任何 CPU 行为配置。
+- 普通用户即可使用，**不需要 sudo**。
 
-### 2. 文案纠错（不再照抄界面上写错的地方）
+### 2. CPU 支持扩展：第 7 代 → 最新一代
 
-| 原写法 | 现在 | 原因 |
-|---|---|---|
-| `TjMax 100 °C` /「距离 TjMax 温控余量」 | **最高温度 100 °C** ·「温控余量 52 °C」 | TjMax 是规格术语，不像人话 |
-| 温度图图例「封装总功耗」 | **封装温度** | 温度图里出现功耗是复制粘贴错误 |
-| 「利用率与 IPC · IPC 1.15 · 内存 9.3 GB/s」 | **利用率与能效** ·「C0 活动率（由 C-state 推算）」 | 后端没有 IPC / 内存带宽计数器，不能编造读数 |
-| 状态栏「驱动: 未加载」 | 真实数据来源 + 后端名 | 状态栏不能与顶部自相矛盾 |
-| 状态栏 `C8` | `C7` | 本平台真实存在的计数器是 C7 |
+- CPU 数据库覆盖 Kaby Lake / Coffee Lake / Comet Lake / Ice Lake / Tiger Lake /
+  Rocket Lake 到 12 代及以后的混合架构，按型号给出正确的拓扑与 MSR 支持集。
+- kext 白名单同步扩展；桌面型号按规则禁用 PKG C8/C9/C10（移动平台才启用）。
 
-### 3. 实时数据：不允许再悄悄回退模拟值
+### 3. C-state 驻留率按 CPU 动态增减
 
-- `auto` 后端不再静默落到 demo：kext 与 Intel PCM 都不可用时直接报错，
-  不再把模拟值当成实时读数显示。
-- 数据来源下拉只列「自动（优先实时）/ 内核驱动（实时）/ Intel PCM（实时）」；
-  demo 仅保留给测试（`IPM_FORCE_BACKEND=demo`），且界面会明确标注为非真实读数。
-- 检测到「驱动已就位、但当前账户不是 root」时，App **自动**弹出系统授权框并以管理员
-  身份重启，打开即实时；取消后保留重试入口（`IPM_NO_AUTO_ELEVATION=1` 可关闭）。
+- kext 返回 `cstate_valid` 有效位掩码，界面按本机真实支持的 C-state
+  动态生成驻留率行；移动平台自动多出 **PKG C8 / C9 / C10**。
+- 不支持的项不再显示误导性的 0%，而是直接不出现。
 
-### 4. 免密码读取（驱动 0.1.1）
+### 4. 封装功耗计算修复（本版最重要的修复）
 
-`IntelPowerMSRUserClient` 不再拒绝非 root 客户端：白名单内的功耗 / 温度 / 频率 MSR
-允许普通用户读取；`MSR 0x610 / 0x199 / 0x774` 的**写入仍然只允许 root**
-（非管理员返回 `kIOReturnNotPrivileged`）。定义 `IPM_KEXT_ROOT_ONLY` 可恢复旧的
-「仅 root 可打开」行为。
+- 功耗换算改为**纯 64 位整数运算**。此前一版使用 128 位除法，编译产物引用了内核
+  不导出的 `___udivti3`，开机时 kext 链接失败被静默丢弃，导致 App 与依赖 sysctl 的
+  第三方工具（如 ROG 控制中心）全部拿不到数据。
+- 修复 sysctl 处理器「探大小 + 取数据」双调用导致的 `pkg_mw=0`：
+  加入结果缓存与采样限流，两次调用返回一致的真实读数。
+- sysctl 文本格式**只增不改**（`tctl=... pkg_mw=...` 永远保留，新增诊断字段），
+  老的下游消费者无需改动即可继续解析。
 
-### 5. 独立的中文 / 英文语言包
+### 5. 瞬时频率钳制（不再出现幽灵频率）
 
-- 新增 `Localization.swift`、`LanguagePack+Chinese.swift`、`LanguagePack+English.swift`，
-  中文与英文各 **209** 条键，启动时强制校验键集合完全一致，切换语言即时刷新全部文案，
-  两份字典互不共享、不回退。
-- 简体中文按本地使用习惯重写术语：封装功耗、平台总功耗、有效频率、实时曲线、
-  采样间隔、限频原因、粘性日志位、温控余量等。
-- 语言选择持久化到 `IPM.AppLanguage`，首次启动跟随系统首选语言，提权重启时用
-  `--language=` 保持用户当前语言。
+- 唤醒瞬间 `IA32_PERF_STATUS` 会读出垃圾比率（例如 8.7 GHz）。
+  现在从 `TURBO_RATIO_LIMIT 0x1AD` 读取本机最大睿频比并钳制瞬时频率 / 有效频率 /
+  逐核频率，显示始终落在物理可能的范围内。
 
-### 6. CPU 支持列表重做
+### 6. App ↔ kext 版本握手
 
-原来的列表是把 JSON 原样贴进滚动区（13 条全是 `{"family": 6, "model": "0x97"…}`）。
-现在是真正的表格：
+- kext 内嵌 ABI 版本号（`IPM_KEXT_VERSION`），App 连接时先校验，
+  版本不匹配直接报「驱动版本不匹配」，不会崩溃、不会显示假数据。
+- **App 与 kext 版本号锁定同步发布（均为 0.2.0）**，升级请两个一起换。
 
-- 列：型号 ID / 代号 / 代次 / 微架构 / 形态 / 混合 / RAPL 域，表头与数据共用固定列宽；
-- 斑马行 + 选中高亮 + **本机型号自动高亮并打「本机」标签**，打开就定位到自己的 CPU；
-- RAPL 域从 `2039` 这样的位掩码变成 `PKG  CORE  GT  SYS` 四个芯片标签，有无一眼可辨；
-- 顶部搜索（型号 / 代号 / 代次 / 微架构 / 说明都能搜）+ 计数，底部固定说明与数据来源；
-- 「复制 CSV」「复制 JSON」两个出口，CSV 自动转义逗号与引号。
+### 7. 界面与使用体验
 
-### 7. 其他改进
-
-- **错误信息本地化**：新增 `enum ipm_error_code` 与 `ipm_last_error_code()` /
-  `ipm_active_backend()`，C 层不再把英文串直接抛到界面；界面按错误码给出中文解释
-  （驱动未加载 / 需要管理员权限 / 探针失败 / ABI 不匹配 / PCM 连不上 …），
-  英文原文降为可复制的「技术细节」一行。
-- **无权限也能看清机器**：新增 `ipm_probe_cpu_info()`（仅 CPUID + sysctl），数据源
-  打不开时仍显示真实 CPU 型号 / 代号 / 家族 / 核心数，不再卡在「检测中… / Family 0」。
-- **提权路径修正**：改用 `launchctl asuser … <App 可执行文件>` 直接执行 Mach-O；
-  原先 `open -n -a` 会被 LaunchServices 按登录用户重新拉起，授权成功也仍是普通用户。
-- **测试钩子**：`IPM_DEBUG_UI=1`（打印窗口即将显示的文案）、`IPM_FORCE_BACKEND`、
-  `--language=`，便于无图形会话校验。
-- 版本号统一为 **0.1.1**（`VERSION`、两份 `Info.plist`、CMake、`IPM_VERSION_STRING`）。
+- 逐核页只显示 **IPC**，移除尚无数据源的 L2 字样，界面更干净。
+- 采样间隔 1 / 2 / 5 秒可选，默认 2 秒；菜单栏常驻显示关键读数。
+- 界面主题跟随系统深浅色；中英文语言包实时切换。
 
 ## 界面截图
 
-截图在离线渲染环境下取自 v0.1.1 界面，数值为 `demo` 后端生成的**示例数据**，
-仅用于展示排版与解码链路，不代表真机 MSR 读数。
+截图 08 / 09 取自 **i7-12700H 真机实时读数**（kext 已加载，非模拟数据）；
+04–07 为离线渲染的排版示例（demo 后端）。
 
 | 中文界面 |
 |:---:|
+| ![总览 · 真机读数](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/08-overview-zh.png) |
+| ![核心页 · 真机 IPC](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/09-percore-zh.png) |
 | ![中文仪表盘](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/04-dashboard-zh.png) |
-| ![中文 CPU 支持表](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/06-cpu-table-zh.png) |
 
 | English UI |
 |:---:|
 | ![English dashboard](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/05-dashboard-en.png) |
-| ![English CPU support table](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/07-cpu-table-en.png) |
 
 ## 下载
 
 | 文件 | 内容 |
 |---|---|
-| `IntelPowerMonitor-0.1.1-src.tar.gz` | 完整源码：核心库、CLI、kext 驱动、SwiftUI App、构建与安装脚本、文档 |
-| `IntelPowerMonitor-0.1.1-macos-x86_64.zip` | 编译产物：`IntelPowerMonitor.app`、`IntelPowerMSR.kext`、`ipm-cli`、`libipmcore.a` |
+| `IntelPowerMonitor-0.2.0-src.tar.gz` | 完整源码：核心库、CLI、kext 驱动、SwiftUI App、构建与安装脚本、文档 |
+| `IntelPowerMonitor-0.2.0-macos-x86_64.zip` | 编译产物：`IntelPowerMonitor.app`、`IntelPowerMSR.kext`、`ipm-cli`、`libipmcore.a` |
 | `SHA256SUMS` / `MANIFEST.txt` | 校验和与完整文件清单 |
 
 ## 安装（Hackintosh / OpenCore）
 
-1. 把 `IntelPowerMSR.kext` 放进 `EFI/OC/Kexts/`，在 `config.plist → Kernel → Add`
-   里加一条启用项（`BundlePath: IntelPowerMSR.kext`、
-   `ExecutablePath: Contents/MacOS/IntelPowerMSR`、`PlistPath: Contents/Info.plist`、
-   `Enabled: true`），重启。
+1. 把 `IntelPowerMSR.kext`（**必须 0.2.0**，与 App 配套）放进 `EFI/OC/Kexts/`，
+   在 `config.plist → Kernel → Add` 里加一条启用项
+   （`BundlePath: IntelPowerMSR.kext`、`ExecutablePath: Contents/MacOS/IntelPowerMSR`、
+   `PlistPath: Contents/Info.plist`、`Enabled: true`），重启。
 2. 把 `IntelPowerMonitor.app` 拖进 `/Applications`。
 3. 验证：`kmutil showloaded | grep -i intelpowermsr`，然后 `ipm-cli -b kext --info`。
 
@@ -119,19 +95,19 @@
 
 ## 已知限制
 
-- kext 的 IOUserClient 已放开只读，但**写入**（PL1 / PL2 / HWP EPP）仍然要求 root；
-  界面在没有管理员权限时会明确提示，而不是给一个空错误。
-- 客户端 CPU 没有 DRAM RAPL 域，界面如实显示 N/A，不编造数字；平台能耗取自
-  SYS / PLATFORM `0x64D`。TPMI RAPL 只有服务器才有，本项目全程使用 MSR RAPL。
+- 读取（功耗 / 温度 / 频率 / IPC / C-state）**不需要密码**；
+  **写入**（PL1 / PL2 / HWP EPP）仍然要求 root，界面在无管理员权限时明确提示。
+- 客户端 CPU 没有 DRAM RAPL 域，界面如实显示 N/A；平台能耗取自 SYS / PLATFORM `0x64D`。
 - 逐核 MSR 依赖 macOS 的线程亲和提示，不是硬绑定；封装级寄存器不受影响。
+- L2 命中率需要更多计数器，当前版本不提供（界面已移除该字样）。
 - 图标里的 `intel` 字样是手绘致敬，不是 Intel 官方素材；本项目与 Intel 无关。
 
 ## 验证状态
 
-`make all` + `bash scripts/verify.sh`：从零重建、36 项自检、JSON / CSV 结构、
-13 条 CPU 表、kext 的 Mach-O / `kmod_info` / KPI 符号、App bundle / 签名 / 图标，
-以及实时采样循环冒烟测试，全部通过（ALL CHECKS PASSED）。
-真机 MSR 读数需要 kext 在重启后加载，属于目标机器上的验证，不在 CI 里跑。
+`make all` + `bash scripts/verify.sh` 全部自检通过（39 项）。
+已在 i7-12700H 真机（OpenCore 引导）完成实地验证：kext 0.2.0 开机加载、
+逐核 IPC 正常、瞬时频率稳定在 3.7–4.4 GHz、sysctl 封装功耗读数正确、
+依赖 sysctl 的第三方控制中心功耗显示正常。
 
 ## 校验和
 
@@ -139,8 +115,8 @@
 
 ## 数据来源
 
-- Intel PCM（Performance Counter Monitor）202604，commit `8574a1f`：CPU 型号表、
-  RAPL MSR 定义与单位换算、C-state MSR 映射、域可用性规则。
+- Intel PCM（Performance Counter Monitor）202604：CPU 型号表、RAPL MSR 定义与单位换算、
+  C-state MSR 映射、域可用性规则。
 - Intel 64 and IA-32 Architectures Software Developer's Manual（MSR / CPUID）。
 - Intel Power Gadget / RAPL 相关资料。
 
@@ -152,151 +128,130 @@ BSD-3-Clause，见源码包内 `LICENSE`。
 
 # English
 
-Real-time monitoring of Intel **client** CPU power, load, frequency and temperature,
-and power information for laptops and desktops. Covers **12th Gen Core (Alder Lake)
-through Panther Lake / Wildcat Lake** on macOS (Hackintosh / OpenCore, x86_64).
-Xeon / data-center CPUs are not supported.
+Real-time monitoring of Intel **client** CPU power, load, frequency and temperature.
+Covers **7th Gen Core (Kaby Lake) through the latest generations** on macOS
+(Hackintosh / OpenCore, x86_64). Xeon / data-center CPUs are not supported.
 
-## What's new in 0.1.1
+## What's new in 0.2.0
 
-### UI rebuilt around one consistent card language
+### 1. IPC moves into the kernel driver (password-free, on demand)
 
-- Four metric cards now share one structure — title, large value with unit, live
-  detail line, then **min · avg · max** — each with a colored dot matching its curve:
-  package power (W), core frequency (GHz), package temperature (°C),
-  utilization & efficiency (%).
-- Four charts share one structure — title, subtitle, value pill in the header,
-  multi-series curve, left-side ticks, dashed reference line, colored dot legend:
-  power breakdown, CPU frequency, package & core temperature, CPU utilization.
-- The temperature chart is pinned to 0–100 °C with a red dashed **max temperature**
-  (TjMax) line; the frequency chart uses a fixed 2.0–5.7 GHz window so the curves
-  stay readable.
-- The status bar now reports real values: serving backend, accumulated energy, DRAM,
-  package C2/C3/C6/C7 residency, CPUID and max temperature.
+- `IntelPowerMSR.kext 0.2.0` computes **IPC (instructions per cycle) in the kernel**
+  from the two architectural fixed counters (`INST_RETIRED.ANY 0x309` /
+  `CPU_CLK_UNHALTED.CORE 0x30A`); the app and CLI both expose per-core IPC.
+- Counters are **armed only while sampling** and restored immediately on stop.
+  Strictly read-only: no PMIs, no CPU behaviour configuration is touched.
+- Works as a normal user, **no sudo required**.
 
-### Wording corrected
+### 2. CPU support extended: 7th gen → latest
 
-| Was | Now | Why |
-|---|---|---|
-| `TjMax 100 °C` / "headroom to TjMax" | **Max temperature 100 °C** / "headroom 52 °C" | TjMax is a spec term, not UI copy |
-| Temperature-chart legend "Package power" | **Package temp** | Copy-paste error in a temperature chart |
-| "Utilization & IPC · IPC 1.15 · RAM 9.3 GB/s" | **Utilization & efficiency** · "C0 activity (derived from C-states)" | The backend has no IPC or memory-bandwidth counter — never invent readings |
-| Status bar "Driver: not loaded" | Real data source + backend name | The status bar must not contradict the header |
-| Status bar `C8` | `C7` | C7 is the counter that actually exists on this platform |
+- The CPU database now spans Kaby Lake / Coffee Lake / Comet Lake / Ice Lake /
+  Tiger Lake / Rocket Lake through 12th-gen-and-later hybrid parts, with correct
+  topology and MSR support sets per model.
+- The kext whitelist is extended accordingly; desktop models disable PKG C8/C9/C10
+  (mobile only).
 
-### Live data only
+### 3. C-state residency adapts to the CPU
 
-- The `auto` backend no longer falls back to demo silently: if neither the kext nor
-  Intel PCM is reachable the app reports an error instead of showing simulated values.
-- The source picker lists only "Auto (live first) / Kernel driver (live) / Intel PCM
-  (live)". Demo survives for tests only (`IPM_FORCE_BACKEND=demo`) and is clearly
-  labeled as non-real.
-- When the driver is loaded but the process is not root, the app **automatically**
-  asks for administrator rights and relaunches itself, so it opens straight into live
-  data. Cancelling keeps a retry entry point (`IPM_NO_AUTO_ELEVATION=1` disables it).
+- The kext reports a `cstate_valid` bitmask; the UI builds the residency rows from
+  what this CPU actually supports. Mobile parts automatically gain
+  **PKG C8 / C9 / C10**.
+- Unsupported states no longer show a misleading 0% — they simply don't appear.
 
-### Password-free reads (driver 0.1.1)
+### 4. Package power math fixed (the important one)
 
-`IntelPowerMSRUserClient` accepts non-root clients now: whitelisted power,
-temperature and frequency MSRs are readable by normal users, while writes to
-`0x610 / 0x199 / 0x774` still require root (`kIOReturnNotPrivileged` otherwise).
-Define `IPM_KEXT_ROOT_ONLY` to restore the old root-only behaviour.
+- Power conversion is now **pure 64-bit integer arithmetic**. A previous build used
+  a 128-bit division, which emitted a call to `___udivti3` — a symbol the kernel
+  does not export — so the kext failed to link at boot and was silently dropped,
+  leaving both this app and sysctl-based third-party tools (e.g. ROG control
+  centers) without data.
+- Fixed the `pkg_mw=0` caused by the sysctl handler's "probe size + return data"
+  double call: results are now cached and sampling rate-limited, so both calls
+  return the same real reading.
+- The sysctl text format is **additive only** (`tctl=... pkg_mw=...` stay forever;
+  new diagnostic fields may appear), so existing downstream consumers keep working.
 
-### Separate Chinese and English language packs
+### 5. Instantaneous frequency clamping (no more ghost frequencies)
 
-- `Localization.swift` plus one dictionary per language, **209 keys each**, with a
-  startup assertion that both key sets are identical. Switching language refreshes
-  every string immediately; neither pack falls back to the other.
-- Simplified Chinese terminology rewritten for local usage (package power, platform
-  power, effective frequency, sampling interval, throttle reasons, sticky log bits,
-  thermal headroom …).
-- The choice persists in `IPM.AppLanguage`; first launch follows the system language,
-  and the elevation relaunch passes `--language=` so the UI keeps the user's choice.
+- Right after wake, `IA32_PERF_STATUS` can return garbage ratios (e.g. 8.7 GHz).
+  The maximum turbo ratio is now read from `TURBO_RATIO_LIMIT 0x1AD` and applied as
+  a clamp to instant / effective / per-core frequency, keeping everything within
+  physically possible range.
 
-### CPU support list rebuilt
+### 6. App ↔ kext version handshake
 
-The old list dumped raw JSON into a scroll area. It is now a real table: model ID,
-codename, generation, microarchitecture, segment, hybrid, RAPL domains — fixed column
-widths shared by header and rows, zebra striping, the **current CPU highlighted and
-tagged "this machine"**, RAPL bitmasks decoded into `PKG CORE GT SYS` chips, search
-across every field, and CSV / JSON copy buttons.
+- The kext embeds an ABI version (`IPM_KEXT_VERSION`); the app verifies it on
+  connect and reports a clean "driver version mismatch" error instead of crashing
+  or showing fake data.
+- **App and kext versions are locked together (both 0.2.0)** — upgrade them as a pair.
 
-### Other improvements
+### 7. UI and experience
 
-- **Localized errors**: new `enum ipm_error_code` with `ipm_last_error_code()` and
-  `ipm_active_backend()`; the UI maps codes to explanations and demotes the English
-  string to a copyable "technical details" line.
-- **Machine identification without permission**: `ipm_probe_cpu_info()` (CPUID +
-  sysctl only) means the real CPU model, codename, family and core counts are shown
-  even when no data source opens.
-- **Elevation fixed**: relaunch now goes through `launchctl asuser … <Mach-O>`;
-  `open -n -a` let LaunchServices restart the app as the logged-in user, so the
-  privileged instance was not actually root.
-- **Test hooks**: `IPM_DEBUG_UI=1`, `IPM_FORCE_BACKEND`, `--language=`.
-- Version bumped to **0.1.1** everywhere (`VERSION`, both `Info.plist` files, CMake,
-  `IPM_VERSION_STRING`).
+- The per-core page shows **IPC only**; the L2 label (no data source yet) is removed.
+- Sampling interval 1 / 2 / 5 s (default 2 s); menu-bar resident readouts.
+- Theme follows the system appearance; Chinese / English packs switch live.
 
 ## Screenshots
 
-Rendered offscreen from the v0.1.1 UI. The numbers come from the `demo` backend and are
-**illustrative only** — they exercise the layout and the decode pipeline, not real
-MSR readings.
+Screenshots 08 / 09 are **real i7-12700H readings** (kext loaded, not simulated);
+04–07 are offscreen-rendered layout samples (demo backend).
 
-| Chinese UI | English UI |
-|:---:|:---:|
-| ![Chinese dashboard](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/04-dashboard-zh.png) | ![English dashboard](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/05-dashboard-en.png) |
-| ![CPU support table (zh)](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/06-cpu-table-zh.png) | ![CPU support table (en)](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/07-cpu-table-en.png) |
+| Chinese UI |
+|:---:|
+| ![Overview · real readings](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/08-overview-zh.png) |
+| ![Per-core · real IPC](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/09-percore-zh.png) |
+| ![Chinese dashboard](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/04-dashboard-zh.png) |
+
+| English UI |
+|:---:|
+| ![English dashboard](https://raw.githubusercontent.com/ARMINCHEN789/IntelPowerMonitor/main/screenshots/05-dashboard-en.png) |
 
 ## Downloads
 
 | File | Contents |
 |---|---|
-| `IntelPowerMonitor-0.1.1-src.tar.gz` | Full source: core library, CLI, kext driver, SwiftUI app, build/install scripts, docs |
-| `IntelPowerMonitor-0.1.1-macos-x86_64.zip` | Compiled app, kext, `ipm-cli`, `libipmcore.a` |
+| `IntelPowerMonitor-0.2.0-src.tar.gz` | Full source: core library, CLI, kext driver, SwiftUI app, build/install scripts, docs |
+| `IntelPowerMonitor-0.2.0-macos-x86_64.zip` | Compiled app, kext, `ipm-cli`, `libipmcore.a` |
 | `SHA256SUMS` / `MANIFEST.txt` | Checksums and full archive listing |
 
 ## Install (Hackintosh / OpenCore)
 
-1. Copy `IntelPowerMSR.kext` to `EFI/OC/Kexts/` and add an enabled entry under
-   `config.plist → Kernel → Add` (`BundlePath: IntelPowerMSR.kext`,
-   `ExecutablePath: Contents/MacOS/IntelPowerMSR`, `PlistPath: Contents/Info.plist`,
-   `Enabled: true`). Reboot.
+1. Copy `IntelPowerMSR.kext` (**must be 0.2.0**, paired with the app) to
+   `EFI/OC/Kexts/` and add an enabled entry under `config.plist → Kernel → Add`
+   (`BundlePath: IntelPowerMSR.kext`, `ExecutablePath: Contents/MacOS/IntelPowerMSR`,
+   `PlistPath: Contents/Info.plist`, `Enabled: true`). Reboot.
 2. Put `IntelPowerMonitor.app` in `/Applications`.
 3. Verify with `kmutil showloaded | grep -i intelpowermsr` and `ipm-cli -b kext --info`.
 
 **Do not install the kext into `/Library/Extensions`.** OpenCore injects it into the
 kernel collection at boot, which needs no signature; the L/E path would demand a
-signature, `root:wheel`, a kernel-cache rebuild and user approval, and an unsigned
-kext is rejected there. See `docs/BUILD_INSTALL.md` for rollback.
+signature, `root:wheel`, a kernel-cache rebuild and user approval. See
+`docs/BUILD_INSTALL.md` for rollback.
 
 ## Known limitations
 
-- Reads are open to non-root now, but **writes** (PL1 / PL2 / HWP EPP) still require
-  root; the UI says so instead of showing an empty error string.
-- Client CPUs have no DRAM RAPL domain: it is reported as N/A rather than faked.
-  Platform energy comes from SYS / PLATFORM `0x64D`; TPMI RAPL is server-only.
-- Per-core MSRs rely on macOS thread-affinity hints, not hard binding; package-level
-  registers are unaffected.
-- The `intel` wordmark in the icon is a hand-drawn homage, not an Intel asset. This
-  project is not affiliated with or endorsed by Intel.
+- Reads (power / temperature / frequency / IPC / C-states) need **no password**;
+  **writes** (PL1 / PL2 / HWP EPP) still require root, and the UI says so.
+- Client CPUs have no DRAM RAPL domain: reported as N/A rather than faked.
+- Per-core MSRs rely on macOS thread-affinity hints, not hard binding.
+- L2 hit rate needs more counters and is not provided (the label was removed).
+- The `intel` wordmark in the icon is a hand-drawn homage, not an Intel asset.
 
 ## Verification
 
-`make all` followed by `bash scripts/verify.sh`: clean rebuild, 36 self-tests,
-JSON/CSV schemas, the 13-entry CPU table, kext Mach-O / `kmod_info` / KPI symbols,
-app bundle / signature / icon, and a live sampling-loop smoke test — ALL CHECKS PASSED.
-Real MSR readings need the kext loaded after a reboot and are verified on the target
-machine, not in CI.
+`make all` + `bash scripts/verify.sh` — all 39 self-checks pass. Field-verified on an
+i7-12700H (OpenCore boot): kext 0.2.0 loads at boot, per-core IPC works, instant
+frequency stays within 3.7–4.4 GHz, sysctl package power reads correctly, and a
+sysctl-based third-party control center displays power properly.
 
-## Checksums (SHA-256)
+## Checksums
 
 See `SHA256SUMS` in the assets above.
 
 ## Data sources
 
-Intel PCM 202604 (commit `8574a1f`) for the CPU table, RAPL MSR definitions and unit
-conversion, C-state MSR mapping and domain availability; the Intel SDM for MSR/CPUID;
-Intel Power Gadget / RAPL references.
+Intel PCM 202604 for the CPU table, RAPL MSR definitions and unit conversion,
+C-state MSR mapping and domain availability; the Intel SDM for MSR/CPUID.
 
 ## License
 

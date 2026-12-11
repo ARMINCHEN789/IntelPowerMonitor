@@ -45,6 +45,16 @@ private:
     bool readMsr(uint32_t core, uint32_t msr, uint64_t *out);
     bool probeDomains();
     void probeTopology();
+    // Physical frequency ceiling from MSR_TURBO_RATIO_LIMIT (0x1AD); 0 when
+    // unknown. APERF/MPERF-derived and PERF_STATUS readings occasionally
+    // spike beyond any physical ratio (core wake transitions, garbage ratio
+    // bits); they are clamped to this bound.
+    double freqCeilGhz_ = 0.0;
+    // IPC (PMC): arm the two architectural fixed counters on every logical
+    // CPU (each arm call executes on the calling core via affinity binding)
+    // and restore the OS's original IA32_PERF_GLOBAL_CTRL on shutdown.
+    void pmcArmAll();
+    void pmcDisarmAll();
 
     struct Prev {
         bool     valid = false;
@@ -69,9 +79,36 @@ private:
     bool       perfOk_ = false;
     bool       tempOk_ = false;
     bool       limitsOk_ = false;
+    // Last successfully read C-state/throttle values. macOS thread affinity
+    // is only a hint, so a single failed MSR read must not blank the whole UI
+    // card: keep the last good values once a domain was confirmed at probe.
+    // Sized to CST_COUNT (C2..C10, 10 entries) -- writing beyond caused heap
+    // corruption when the sampler was heap-allocated inside the app.
+    double     lastCstate_[CST_COUNT] = {0};
+    uint32_t   lastThrottle_ = 0;
+    uint32_t   lastThrottleLog_ = 0;
     Prev       prev_;
     WrapExtender ext_[DOM_COUNT];
     std::vector<uint32_t> coreTypes_; // CPUID.1AH core type per logical CPU
+
+    // Per-logical-CPU APERF/MPERF snapshots for utilization deltas.
+    struct CorePrev {
+        uint64_t aperf = 0;
+        uint64_t mperf = 0;
+        bool     valid = false;
+    } corePrev_[IPM_MAX_CORES];
+
+    // Per-logical-CPU PMC (IPC) state. prevGlobalCtrl stores what the OS had
+    // programmed in IA32_PERF_GLOBAL_CTRL before we armed, so disarm restores
+    // it exactly instead of just clearing our two enable bits.
+    struct PmcPrev {
+        uint64_t inst = 0;   // INST_RETIRED.ANY      (0x309)
+        uint64_t clk  = 0;   // CPU_CLK_UNHALTED.CORE (0x30A)
+        bool     valid = false;
+    } pmcPrev_[IPM_MAX_CORES];
+    uint64_t pmcPrevGlobalCtrl_[IPM_MAX_CORES] = {0};
+    bool     pmcCoreOk_[IPM_MAX_CORES] = {false};
+    bool     pmcOk_ = false;
     std::string  status_;
 };
 

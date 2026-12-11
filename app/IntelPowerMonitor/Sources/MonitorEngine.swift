@@ -17,6 +17,41 @@ enum Dom {
     static let cstate: UInt32   = 1 << 8
     static let throttle: UInt32 = 1 << 9
     static let topology: UInt32 = 1 << 10
+    static let percore: UInt32  = 1 << 11
+}
+
+// Per-field C-state validity (mirror include/ipm.h). The UI uses this to
+// add/remove rows instead of showing a fake 0% for a state the CPU lacks.
+enum CS {
+    static let pkgC2: UInt32  = 1 << 0
+    static let pkgC3: UInt32  = 1 << 1
+    static let pkgC6: UInt32  = 1 << 2
+    static let pkgC7: UInt32  = 1 << 3
+    static let coreC3: UInt32 = 1 << 4
+    static let coreC6: UInt32 = 1 << 5
+    static let coreC7: UInt32 = 1 << 6
+    static let pkgC8: UInt32  = 1 << 7
+    static let pkgC9: UInt32  = 1 << 8
+    static let pkgC10: UInt32 = 1 << 9
+}
+
+struct CoreReading: Identifiable {
+    let id: UInt32
+    let type: UInt32
+    let freqGHz, tempC, utilPct, ipc, l2HitPct: Double
+
+    var isP: Bool { type == 0x40 }
+    var isE: Bool { type == 0x20 || type == 0x10 }
+
+    init(_ c: ipm_core_sample) {
+        id = c.id
+        type = c.type
+        freqGHz = c.freq_ghz
+        tempC = c.temp_c
+        utilPct = c.util_pct
+        ipc = c.ipc
+        l2HitPct = c.l2_hit_pct
+    }
 }
 
 private func cstr(_ p: UnsafePointer<CChar>?) -> String {
@@ -72,9 +107,12 @@ struct Reading: Identifiable {
     let pl1Enabled, pl2Enabled: Bool
     let pkgTempC, coreTempC, tjmaxC: Double
     let freqGHz, effGHz, voltV, pGHz, eGHz: Double
-    let pkgC2, pkgC3, pkgC6, pkgC7, coreC3, coreC6, coreC7: Double
+    let pkgC2, pkgC3, pkgC6, pkgC7, pkgC8, pkgC9, pkgC10: Double
+    let coreC3, coreC6, coreC7: Double
+    let cstateValid: UInt32
     let throttleBits, throttleLogBits: UInt32
     let pCores, eCores, lpECores, threads: UInt32
+    let cores: [CoreReading]
     let valid: UInt32
 
     init(_ s: ipm_sample) {
@@ -91,10 +129,23 @@ struct Reading: Identifiable {
         freqGHz = s.freq_ghz; effGHz = s.effective_freq_ghz; voltV = s.voltage_v
         pGHz = s.pcore_freq_ghz; eGHz = s.ecore_freq_ghz
         pkgC2 = s.pkg_c2; pkgC3 = s.pkg_c3; pkgC6 = s.pkg_c6; pkgC7 = s.pkg_c7
+        pkgC8 = s.pkg_c8; pkgC9 = s.pkg_c9; pkgC10 = s.pkg_c10
         coreC3 = s.core_c3; coreC6 = s.core_c6; coreC7 = s.core_c7
+        cstateValid = s.cstate_valid
         throttleBits = s.throttle_bits; throttleLogBits = s.throttle_log_bits
         pCores = s.p_cores; eCores = s.e_cores; lpECores = s.lp_e_cores
         threads = s.threads; valid = s.valid
+        // C fixed arrays import into Swift as tuples, so read them through a
+        // pointer rather than by subscripting the tuple.
+        var list: [CoreReading] = []
+        let n = min(Int(s.percore_count), Int(IPM_MAX_CORES))
+        withUnsafePointer(to: s.percore) { base in
+            let ptr = UnsafeRawPointer(base).assumingMemoryBound(to: ipm_core_sample.self)
+            for i in 0..<n {
+                list.append(CoreReading(ptr[i]))
+            }
+        }
+        cores = list
     }
 }
 
@@ -117,9 +168,19 @@ final class MonitorEngine: ObservableObject {
     @Published var cpu = CpuMeta()
     @Published var status = LText(LK.statusNotStarted)
     @Published var running = false
-    @Published var backend = MonitorEngine.initialBackend()
-    @Published var pcmEndpoint = "http://127.0.0.1:9738"
-    @Published var intervalMs = 250
+    @Published var backend = MonitorEngine.initialBackend() {
+        didSet { UserDefaults.standard.set(backend, forKey: "IPM.Backend") }
+    }
+    @Published var pcmEndpoint = UserDefaults.standard.string(forKey: "IPM.PCMEndpoint") ?? "http://127.0.0.1:9738" {
+        didSet { UserDefaults.standard.set(pcmEndpoint, forKey: "IPM.PCMEndpoint") }
+    }
+    /// When the PCM backend is selected, start the local sensor service on
+    /// launch if it is not already listening. One attempt per process avoids
+    /// repeating the administrator prompt after a cancel or a failure.
+    @Published var autoStartPcmService = UserDefaults.standard.object(forKey: "IPM.AutoStartPCM") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoStartPcmService, forKey: "IPM.AutoStartPCM") }
+    }
+    @Published var intervalMs = 2000
     @Published var writesEnabled = false
     @Published var pl1Input = ""
     @Published var pl2Input = ""
@@ -137,6 +198,7 @@ final class MonitorEngine: ObservableObject {
     private let sampleQueue = DispatchQueue(label: "cn.aming.ipm.sampler", qos: .userInitiated)
     private let maxHistory = 360
     private var autoElevationStarted = false
+    private var pcmAutoStartAttempted = false
 
     var version: String { String(cString: ipm_version()) }
     var cpuTableJSON: String { String(cString: ipm_cpu_table_json()) }
@@ -167,7 +229,9 @@ final class MonitorEngine: ObservableObject {
         case "pcm": return 2
         case "demo": return 3
         case "auto": return 0
-        default: return 0
+        default:
+            let saved = UserDefaults.standard.integer(forKey: "IPM.Backend")
+            return (0...3).contains(saved) ? saved : 0
         }
     }
 
@@ -179,6 +243,23 @@ final class MonitorEngine: ObservableObject {
         errorDetail = nil
         notice = nil
         needsElevation = false
+
+        // Explicit PCM backend + opt-in preference: ask once at launch to
+        // start the local sensor service before trying to connect to it.
+        if backend == 2 && autoStartPcmService && !pcmAutoStartAttempted {
+            pcmAutoStartAttempted = true
+            if !PrivilegedLauncher.pcmSensorServerRunning() {
+                if let failure = PrivilegedLauncher.startPcmSensorServer(),
+                   failure != "headless test" {
+                    status = LText(LK.statusBackendFailed)
+                    errorMessage = failure == PrivilegedLauncher.pcmBinaryMissing
+                        ? LText(LK.pcmBinaryMissing)
+                        : LText(LK.pcmStartFailed, failure)
+                    errorDetail = nil
+                    return
+                }
+            }
+        }
 
         let h: UnsafeMutableRawPointer?
         if backend == 2 { // PCM sensor server
@@ -412,7 +493,8 @@ final class MonitorEngine: ObservableObject {
         var out = "timestamp,sequence,interval_ms,package_w,cores_w,graphics_w,dram_w,system_w,"
         out += "package_j,cores_j,graphics_j,dram_j,system_j,pl1_w,pl2_w,tdp_w,min_w,max_w,"
         out += "pkg_temp_c,core_temp_c,tjmax_c,freq_ghz,eff_ghz,volt_v,pcore_ghz,ecore_ghz,"
-        out += "pkg_c2,pkg_c3,pkg_c6,pkg_c7,core_c3,core_c6,core_c7,"
+        out += "pkg_c2,pkg_c3,pkg_c6,pkg_c7,pkg_c8,pkg_c9,pkg_c10,"
+        out += "core_c3,core_c6,core_c7,cstate_valid,"
         out += "throttle_bits,throttle_log_bits,p_cores,e_cores,lp_e_cores,threads,valid\n"
         let iso = ISO8601DateFormatter()
         for r in history {
@@ -425,7 +507,8 @@ final class MonitorEngine: ObservableObject {
                 f2(r.pkgTempC), f2(r.coreTempC), f2(r.tjmaxC),
                 f3(r.freqGHz), f3(r.effGHz), f4(r.voltV), f3(r.pGHz), f3(r.eGHz),
                 f4(r.pkgC2), f4(r.pkgC3), f4(r.pkgC6), f4(r.pkgC7),
-                f4(r.coreC3), f4(r.coreC6), f4(r.coreC7),
+                f4(r.pkgC8), f4(r.pkgC9), f4(r.pkgC10),
+                f4(r.coreC3), f4(r.coreC6), f4(r.coreC7), String(r.cstateValid),
                 String(r.throttleBits), String(r.throttleLogBits),
                 String(r.pCores), String(r.eCores), String(r.lpECores),
                 String(r.threads), String(r.valid)

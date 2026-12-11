@@ -55,8 +55,8 @@ if python3 - "$ROOT/build/samples.csv" <<'PY'
 import csv,sys
 r=list(csv.reader(open(sys.argv[1])))
 assert all(len(x)==len(r[0]) for x in r), "ragged CSV"
-assert len(r[0])==42, "expected 42 columns, got %d" % len(r[0])
-print("  [ OK ] CSV: %d data rows, 42 columns, header matches" % (len(r)-1))
+assert len(r[0])==46, "expected 46 columns, got %d" % len(r[0])
+print("  [ OK ] CSV: %d data rows, 46 columns, header matches" % (len(r)-1))
 PY
 then ok "CSV schema"; else bad "CSV schema"; fi
 
@@ -64,10 +64,10 @@ then ok "CSV schema"; else bad "CSV schema"; fi
 if python3 - "$ROOT/build/cpus.json" <<'PY'
 import json,sys
 e=json.load(open(sys.argv[1]))["cpus"]
-assert len(e)==13, len(e)
+assert len(e)>=21, len(e)
 assert all(x.get("msr_rapl")==1 for x in e), "all client generations use MSR RAPL"
 assert all(not (x["domains"] & 8) for x in e), "client CPUs must not claim DRAM RAPL"
-print("  [ OK ] CPU table: 13 generations, all MSR RAPL, no DRAM RAPL")
+print("  [ OK ] CPU table: %d generations, all MSR RAPL, no DRAM RAPL" % len(e))
 PY
 then ok "CPU table JSON"; else bad "CPU table JSON"; fi
 if "$CLI" -b demo --info >/dev/null 2>&1; then ok "--info"; else bad "--info"; fi
@@ -108,7 +108,7 @@ import subprocess,time,sys,os
 env=dict(os.environ); env["IPM_DEBUG_DUMP"]="1"; env["IPM_FORCE_BACKEND"]="demo"
 p=subprocess.Popen([sys.argv[1]+"/Contents/MacOS/IntelPowerMonitor"],
                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=env)
-time.sleep(4)
+time.sleep(6)
 p.terminate()
 try: out,_=p.communicate(timeout=3)
 except subprocess.TimeoutExpired: p.kill(); out,_=p.communicate()

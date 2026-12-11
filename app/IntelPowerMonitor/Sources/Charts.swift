@@ -248,6 +248,45 @@ struct ChartCard: View {
     }
 }
 
+struct Sparkline: View {
+    let values: [Double]
+    var color: Color = .accentColor
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let h = max(1, geo.size.height)
+            if values.count >= 2 {
+                let lo = (values.min() ?? 0) * 0.98
+                let hi = max((values.max() ?? 1) * 1.02, lo + 1e-6)
+                let span = max(hi - lo, 1e-9)
+                let pts = values.enumerated().map { i, v -> CGPoint in
+                    CGPoint(x: w * CGFloat(i) / CGFloat(values.count - 1),
+                            y: h - h * CGFloat(max(0, min(1, (v - lo) / span))))
+                }
+                ZStack {
+                    Path { p in
+                        p.move(to: CGPoint(x: pts[0].x, y: h))
+                        for pt in pts { p.addLine(to: pt) }
+                        p.addLine(to: CGPoint(x: pts[pts.count - 1].x, y: h))
+                        p.closeSubpath()
+                    }
+                    .fill(LinearGradient(colors: [color.opacity(0.28), color.opacity(0.01)],
+                                         startPoint: .top, endPoint: .bottom))
+                    Path { p in
+                        p.move(to: pts[0])
+                        for pt in pts.dropFirst() { p.addLine(to: pt) }
+                    }
+                    .stroke(color, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+                }
+            } else {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(color.opacity(0.18))
+            }
+        }
+    }
+}
+
 struct MetricCard: View {
     let title: String
     let value: String
@@ -256,12 +295,17 @@ struct MetricCard: View {
     let range: String
     var color: Color = .primary
     var dot: Color = .orange
+    var sparkline: [Double]? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(title).font(.caption).foregroundColor(.secondary)
-                Spacer()
+                Spacer(minLength: 4)
+                if let sparkline = sparkline {
+                    Sparkline(values: sparkline, color: dot)
+                        .frame(width: 52, height: 18)
+                }
                 Circle().fill(dot).frame(width: 6, height: 6)
             }
             HStack(alignment: .firstTextBaseline, spacing: 3) {

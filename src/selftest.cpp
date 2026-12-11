@@ -138,6 +138,33 @@ int runSelfTest()
                   "throttle reason bits decoded from MSR 0x64F");
             check(last.pkg_c6 >= 0.0 && last.pkg_c6 <= 1.0 && last.core_c6 >= 0.0 && last.core_c6 <= 1.0,
                   "C-state residency normalised to 0..1");
+            check((last.cstate_valid & (IPM_CSTATE_PKG_C2 | IPM_CSTATE_PKG_C6 |
+                                        IPM_CSTATE_CORE_C6 | IPM_CSTATE_PKG_C8)) != 0,
+                  "per-field C-state validity mask exposes package and core rows");
+            check(last.pkg_c8 >= 0.0 && last.pkg_c8 <= 1.0 &&
+                  last.pkg_c9 >= 0.0 && last.pkg_c9 <= 1.0 &&
+                  last.pkg_c10 >= 0.0 && last.pkg_c10 <= 1.0,
+                  "PKG C8/C9/C10 residency exposed and normalised");
+            {
+                bool percoreOk = (last.valid & IPM_DOMAIN_PERCORE) && last.percore_count > 0;
+                bool hasP = false, hasE = false, metricsOk = true;
+                for (uint32_t c = 0; c < last.percore_count && c < IPM_MAX_CORES; ++c) {
+                    const ipm_core_sample &cs = last.percore[c];
+                    if (cs.type == msr::CORE_TYPE_CORE_P) hasP = true;
+                    if (cs.type == msr::CORE_TYPE_ATOM_E) hasE = true;
+                    if (!(cs.freq_ghz > 0.0 && cs.temp_c > 0.0 &&
+                          cs.util_pct >= 0.0 && cs.util_pct <= 100.0 &&
+                          cs.ipc >= 0.0 && cs.l2_hit_pct >= 0.0)) metricsOk = false;
+                }
+                char pcbuf[160];
+                std::snprintf(pcbuf, sizeof(pcbuf), "N=%u P=%d E=%d f0=%.2f t0=%.1f u0=%.0f ipc0=%.2f l20=%.0f",
+                              last.percore_count, hasP, hasE,
+                              last.percore[0].freq_ghz, last.percore[0].temp_c,
+                              last.percore[0].util_pct, last.percore[0].ipc,
+                              last.percore[0].l2_hit_pct);
+                check(percoreOk && hasP && hasE && metricsOk,
+                      "per-core samples carry P/E freq, temp, util, IPC, L2", pcbuf);
+            }
             (void)first;
         }
         delete s;

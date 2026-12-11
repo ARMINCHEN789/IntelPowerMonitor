@@ -112,6 +112,37 @@ public:
         return kr == kIOReturnSuccess;
     }
 
+    // Arm/disarm the architectural fixed counters on the calling logical
+    // CPU. The sampler binds thread affinity before calling, so the kext's
+    // rdmsr64/wrmsr64 execute on the intended core. On disarm the caller
+    // passes back the previous GLOBAL_CTRL we returned while arming, so the
+    // OS's original PMU programming (if any) is restored exactly.
+    bool pmcControl(bool arm, uint64_t *prevGlobalCtrl) override
+    {
+        if (!connect_) return false;
+        uint64_t in[3];
+        uint32_t inCount;
+        if (arm) {
+            in[0] = 1;
+            inCount = 1;
+        } else if (prevGlobalCtrl) {
+            in[0] = 0;
+            in[1] = *prevGlobalCtrl & 0xFFFFFFFFu;
+            in[2] = *prevGlobalCtrl >> 32;
+            inCount = 3;
+        } else {
+            in[0] = 0;
+            inCount = 1;
+        }
+        uint64_t out[2] = {0, 0};
+        uint32_t outCount = 2;
+        const kern_return_t kr = IOConnectCallScalarMethod(
+            connect_, kIPMSelectorPmcArm, in, inCount, out, &outCount);
+        if (kr != kIOReturnSuccess || outCount < 2) return false;
+        if (prevGlobalCtrl) *prevGlobalCtrl = (out[1] << 32) | out[0];
+        return true;
+    }
+
     uint32_t coreCount() const override { return logical_; }
     const char *name() const override { return statusBuf_; }
     bool isRealHardware() const override { return true; }

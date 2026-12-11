@@ -38,6 +38,14 @@ public:
     // Mirrors a 6P+8E / 20-thread hybrid client part: 12 SMT siblings first.
     uint32_t coreTypeHint(uint32_t core) const override
     { return core < 12 ? msr::CORE_TYPE_CORE_P : msr::CORE_TYPE_ATOM_E; }
+    bool simulatedPerCore(uint32_t core, double *utilPct, double *ipc, double *l2HitPct) const override
+    {
+        const double wave = 0.5 + 0.5 * std::sin(last_ * 0.9 + core * 1.7);
+        if (utilPct) *utilPct = std::min(100.0, 4.0 + 92.0 * loadAt(last_) * (0.55 + 0.45 * wave));
+        if (ipc) *ipc = 0.35 + 1.15 * wave;
+        if (l2HitPct) *l2HitPct = 88.0 + 9.0 * wave;
+        return true;
+    }
 
     bool read(uint32_t core, uint32_t msrAddr, uint64_t *out) override
     {
@@ -82,7 +90,10 @@ public:
                 // P-cores boost higher than E-cores; use the same split as
                 // coreTypeHint() so the grouped readout is self-consistent.
                 const bool p = (core < 12);
-                const double ghz = p ? (1.2 + 3.6 * load) : (0.8 + 2.1 * load);
+                // Small deterministic per-core spread so the per-core view
+                // reflects that sibling cores are not clock-locked together.
+                const double spread = 0.16 * std::sin(last_ * 1.3 + core * 2.1);
+                const double ghz = std::max(0.2, (p ? (1.2 + 3.6 * load) : (0.8 + 2.1 * load)) + spread);
                 const uint64_t ratio = uint64_t(ghz * 10.0 + 0.5);
                 const double volts = 0.62 + 0.58 * (ghz / 5.0);
                 const uint64_t vid = uint64_t(volts * 8192.0);
@@ -90,7 +101,8 @@ public:
                 return true;
             }
             case msr::IA32_THERM_STATUS: {
-                const uint64_t dts = uint64_t(100.0 - (42.0 + 45.0 * load));
+                const double spread = 6.0 * std::sin(core * 1.1);
+                const uint64_t dts = uint64_t(100.0 - (42.0 + 45.0 * load + spread));
                 *out = (uint64_t(1) << 31) | (dts << 16) | (load > 0.92 ? 3ULL : 0ULL);
                 return true;
             }
@@ -123,10 +135,9 @@ public:
             case msr::CORE_C3_RESIDENCY: *out = cstateRaw(4); return true;
             case msr::CORE_C6_RESIDENCY: *out = cstateRaw(5); return true;
             case msr::CORE_C7_RESIDENCY: *out = cstateRaw(6); return true;
-            case msr::PKG_C8_RESIDENCY:
-            case msr::PKG_C9_RESIDENCY:
-            case msr::PKG_C10_RESIDENCY:
-                return false; // not implemented on this simulated part
+            case msr::PKG_C8_RESIDENCY:  *out = cstateRaw(7); return true;
+            case msr::PKG_C9_RESIDENCY:  *out = cstateRaw(8); return true;
+            case msr::PKG_C10_RESIDENCY: *out = cstateRaw(9); return true;
             default:
                 return false;
         }
@@ -181,6 +192,9 @@ private:
         cstate_[4] += tscHz * dt * idle * 0.08; // CORE C3
         cstate_[5] += tscHz * dt * idle * 0.55; // CORE C6
         cstate_[6] += tscHz * dt * idle * 0.22; // CORE C7
+        cstate_[7] += tscHz * dt * idle * 0.03; // PKG C8
+        cstate_[8] += tscHz * dt * idle * 0.02; // PKG C9
+        cstate_[9] += tscHz * dt * idle * 0.01; // PKG C10
         last_ = now;
     }
 
@@ -189,7 +203,7 @@ private:
     double start_ = 0.0;
     double last_ = 0.0;
     double energyJ_[5] = {0, 0, 0, 0, 0};
-    double cstate_[7] = {0};
+    double cstate_[10] = {0};
     double mperf_ = 0.0;
     double aperf_ = 0.0;
     uint32_t logical_ = 1;

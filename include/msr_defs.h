@@ -107,6 +107,21 @@ constexpr uint32_t IA32_APERF           = 0x0E8; // RO, counts at actual core cl
 constexpr uint32_t IA32_TSC             = 0x010; // use rdtsc instruction instead
 
 // ---------------------------------------------------------------------------
+// Performance monitoring (PMC) -- IPC needs two architectural fixed counters.
+// Programmed by IntelPowerMSR.kext only while IPC sampling is armed; PMI is
+// never enabled, so nothing here can raise kernel interrupts.
+// ---------------------------------------------------------------------------
+constexpr uint32_t IA32_PERF_CAPABILITIES = 0x345; // RO, PMU feature flags
+constexpr uint32_t IA32_FIXED_CTR0        = 0x309; // RO, INST_RETIRED.ANY      (48-bit)
+constexpr uint32_t IA32_FIXED_CTR1        = 0x30A; // RO, CPU_CLK_UNHALTED.CORE (48-bit)
+constexpr uint32_t IA32_FIXED_CTR_CTRL    = 0x38D; // RW, 3 bits per fixed counter
+constexpr uint32_t IA32_PERF_GLOBAL_STATUS = 0x38E; // RO, overflow flags
+constexpr uint32_t IA32_PERF_GLOBAL_CTRL   = 0x38F; // RW, counter enable bits
+constexpr uint32_t IA32_PERF_GLOBAL_OVF_CTRL = 0x390; // W1C, overflow flag clear
+constexpr uint32_t FIXED_CTR_ENABLE_BITS   = (1u << 0) | (1u << 1); // GLOBAL_CTRL bits 32/33
+constexpr uint64_t FIXED_CTR_WRAP          = 1ULL << 48; // fixed counters are 48-bit
+
+// ---------------------------------------------------------------------------
 // C-state residency counters (count at TSC rate; delta / dTSC = residency)
 // ---------------------------------------------------------------------------
 constexpr uint32_t PKG_C2_RESIDENCY     = 0x60D;
@@ -129,6 +144,7 @@ constexpr uint32_t CPUID_BRAND_1        = 0x80000002;
 constexpr uint32_t CPUID_BRAND_2        = 0x80000003;
 constexpr uint32_t CPUID_BRAND_3        = 0x80000004;
 constexpr uint32_t CPUID_NOMINAL_FREQ   = 0x00000016; // EBX/ECX nominal/max MHz
+constexpr uint32_t CPUID_PMU            = 0x0000000A; // PMU version / fixed counters
 constexpr uint32_t CPUID_HYBRID         = 0x0000001A; // EAX[31:24] core type
 constexpr uint32_t CPUID_EXT_TOPO       = 0x0000001F; // v2 extended topology
 constexpr uint32_t CPUID_TOPO           = 0x0000000B; // v1 extended topology
