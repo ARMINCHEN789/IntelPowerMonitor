@@ -1,4 +1,4 @@
-# IntelPowerMonitor 0.2.1
+# IntelPowerMonitor 0.2.1（2026-12-16）
 
 实时监控 Intel 客户端 CPU 的功耗、负载、频率与温度，评估笔记本 / 台式机的电源表现。
 覆盖 **第 7 代 Core（Kaby Lake）→ 最新一代**，运行于 macOS（Hackintosh / OpenCore，x86_64）。
