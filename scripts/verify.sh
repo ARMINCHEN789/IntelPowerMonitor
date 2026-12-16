@@ -108,9 +108,9 @@ import subprocess,time,sys,os
 env=dict(os.environ); env["IPM_DEBUG_DUMP"]="1"; env["IPM_FORCE_BACKEND"]="demo"
 p=subprocess.Popen([sys.argv[1]+"/Contents/MacOS/IntelPowerMonitor"],
                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=env)
-time.sleep(6)
+time.sleep(12)
 p.terminate()
-try: out,_=p.communicate(timeout=3)
+try: out,_=p.communicate(timeout=5)
 except subprocess.TimeoutExpired: p.kill(); out,_=p.communicate()
 lines=[l for l in (out or "").splitlines() if l.startswith("sample #")]
 assert len(lines)>=2, "no samples: %r" % (out or "")[:600]

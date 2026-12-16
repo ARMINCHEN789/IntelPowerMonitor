@@ -279,26 +279,35 @@ void MsrSampler::probeTopology()
         if (t == msr::CORE_TYPE_CORE_P) { sawP = true; ++pN; }
         else if (t == msr::CORE_TYPE_ATOM_E || t == msr::CORE_TYPE_LP_E) { sawE = true; ++eN; }
     }
-    if (!(sawP && sawE) || pN + eN != n) {
+    // Known hybrid client P-core thread counts by CPUID model. AMX-less
+    // client parts only; values are the SMT thread count (2 per P core).
+    // 0x9A ADL-H (12700H/12900H)=12, 0x97 ADL desktop, 0xB7 RPL,
+    // 0xBA/0xBF RPL-HX, 0xAA MTL (no E/SMT mix differs) left default.
+    uint32_t knownP = 0;
+    switch (host_.model) {
+        case 0x97: knownP = (n >= 20) ? 16 : 12; break; // 12900K / 12700K
+        case 0x9A: knownP = 12; break;                   // 12700H / 12900H
+        case 0xB7: knownP = (n >= 24) ? 16 : 12; break; // 13700K / 13900K
+        case 0xBA: knownP = 16; break;                   // 13980HX
+        case 0xBF: knownP = 12; break;                   // 13700H
+        case 0xBE: knownP = 8;  break;                   // 13500H
+        default: break;
+    }
+    bool plausible = (sawP && sawE) && (pN + eN == n);
+    // Garbage per-core splits can satisfy both checks above: a 12700H has
+    // been observed reporting 19P+1E (both types present, counts sum to n).
+    // For known SKUs require the observed P-thread count to match the table;
+    // for unknown SKUs require an even P-thread count (every current hybrid
+    // client P core is SMT, so P threads always come in pairs).
+    if (plausible && knownP && pN != knownP) plausible = false;
+    if (plausible && !knownP && (pN % 2) != 0) plausible = false;
+    if (!plausible) {
         // No trustworthy per-core split. Use a widely-correct heuristic for
         // 12th/13th/14th-gen hybrid clients: E cores are single-threaded, P
         // cores have 2 threads. The split that best matches a given model is
         // supplied through IPM_TOPOLOGY_P environment override when needed;
         // the default assumes a 50/50 thread split so both groups are shown.
-        uint32_t pThreads = n / 2;
-        // Known hybrid client P-core thread counts by CPUID model. AMX-less
-        // client parts only; values are the SMT thread count (2 per P core).
-        // 0x9A ADL-H (12700H/12900H)=12, 0x97 ADL desktop, 0xB7 RPL,
-        // 0xBA/0xBF RPL-HX, 0xAA MTL (no E/SMT mix differs) left default.
-        switch (host_.model) {
-            case 0x97: pThreads = (n >= 20) ? 16 : 12; break; // 12900K / 12700K
-            case 0x9A: pThreads = 12; break;                   // 12700H / 12900H
-            case 0xB7: pThreads = (n >= 24) ? 16 : 12; break; // 13700K / 13900K
-            case 0xBA: pThreads = 16; break;                   // 13980HX
-            case 0xBF: pThreads = 12; break;                   // 13700H
-            case 0xBE: pThreads = 8;  break;                   // 13500H
-            default: break;
-        }
+        uint32_t pThreads = knownP ? knownP : n / 2;
         if (pThreads >= n) pThreads = n / 2;
         const char *ov = getenv("IPM_TOPOLOGY_P");
         if (ov) {

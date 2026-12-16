@@ -1,4 +1,4 @@
-# IntelPowerMonitor 0.2.0
+# IntelPowerMonitor 0.2.1
 
 实时监控 Intel 客户端 CPU 的功耗、负载、频率与温度，评估笔记本 / 台式机的电源表现。
 覆盖 **第 7 代 Core（Kaby Lake）→ 最新一代**，运行于 macOS（Hackintosh / OpenCore，x86_64）。
@@ -6,56 +6,25 @@ Xeon 等数据中心 CPU 不在支持范围。
 
 > 本页同时提供英文说明，见 [English](#english)。
 
-## 本次更新（0.2.0）
+## 本次更新（0.2.1）
 
-### 1. IPC 进入内核驱动（免密码、按需启用）
+### 修复：混合架构 P/E 分组错乱
 
-- `IntelPowerMSR.kext 0.2.0` 通过两个架构固定计数器
-  （`INST_RETIRED.ANY 0x309` / `CPU_CLK_UNHALTED.CORE 0x30A`）在内核里直接计算
-  **IPC（每周期指令数）**，App 与 CLI 都能读到逐核 IPC。
-- 计数器**只在采样期间临时启用**（PMC arm），停止采样立即恢复系统原状；
-  全程只读、不产生 PMI 中断、不写入任何 CPU 行为配置。
-- 普通用户即可使用，**不需要 sudo**。
+- 12 代（Alder Lake）及后续混合架构 CPU 的逐核页可能把 P/E 线程分组显示错：
+  i7-12700H 真机上出现过「**19 个性能核线程 + 1 个能效核线程**」，
+  正确应为 **6 个 P 核（12 线程）+ 8 个 E 核**。
+- 原因：macOS 上逐核读取 CPUID.1AH（核心类型）依赖线程亲和，而线程亲和只是
+  调度提示，读数可能返回「两种类型都有、数量合计恰好等于总线程数」的垃圾分组
+  （如 19P+1E），恰好绕过原有的可信性检查。
+- 修复：已知型号的期望 P 线程数表提前比对（12700H=12、13700H=12、13980HX=16 等），
+  观察到的分组与表不符即强制回退启发式；未知型号要求 P 线程数为偶数
+  （客户端混合架构 P 核均为 SMT 双线程）。`IPM_TOPOLOGY_P` 环境变量手动覆盖保留。
 
-### 2. CPU 支持扩展：第 7 代 → 最新一代
+### 升级说明
 
-- CPU 数据库覆盖 Kaby Lake / Coffee Lake / Comet Lake / Ice Lake / Tiger Lake /
-  Rocket Lake 到 12 代及以后的混合架构，按型号给出正确的拓扑与 MSR 支持集。
-- kext 白名单同步扩展；桌面型号按规则禁用 PKG C8/C9/C10（移动平台才启用）。
-
-### 3. C-state 驻留率按 CPU 动态增减
-
-- kext 返回 `cstate_valid` 有效位掩码，界面按本机真实支持的 C-state
-  动态生成驻留率行；移动平台自动多出 **PKG C8 / C9 / C10**。
-- 不支持的项不再显示误导性的 0%，而是直接不出现。
-
-### 4. 封装功耗计算修复（本版最重要的修复）
-
-- 功耗换算改为**纯 64 位整数运算**。此前一版使用 128 位除法，编译产物引用了内核
-  不导出的 `___udivti3`，开机时 kext 链接失败被静默丢弃，导致 App 与依赖 sysctl 的
-  第三方工具（如 ROG 控制中心）全部拿不到数据。
-- 修复 sysctl 处理器「探大小 + 取数据」双调用导致的 `pkg_mw=0`：
-  加入结果缓存与采样限流，两次调用返回一致的真实读数。
-- sysctl 文本格式**只增不改**（`tctl=... pkg_mw=...` 永远保留，新增诊断字段），
-  老的下游消费者无需改动即可继续解析。
-
-### 5. 瞬时频率钳制（不再出现幽灵频率）
-
-- 唤醒瞬间 `IA32_PERF_STATUS` 会读出垃圾比率（例如 8.7 GHz）。
-  现在从 `TURBO_RATIO_LIMIT 0x1AD` 读取本机最大睿频比并钳制瞬时频率 / 有效频率 /
-  逐核频率，显示始终落在物理可能的范围内。
-
-### 6. App ↔ kext 版本握手
-
-- kext 内嵌 ABI 版本号（`IPM_KEXT_VERSION`），App 连接时先校验，
-  版本不匹配直接报「驱动版本不匹配」，不会崩溃、不会显示假数据。
-- **App 与 kext 版本号锁定同步发布（均为 0.2.0）**，升级请两个一起换。
-
-### 7. 界面与使用体验
-
-- 逐核页只显示 **IPC**，移除尚无数据源的 L2 字样，界面更干净。
-- 采样间隔 1 / 2 / 5 秒可选，默认 2 秒；菜单栏常驻显示关键读数。
-- 界面主题跟随系统深浅色；中英文语言包实时切换。
+- 本版本**仅改动用户态采样逻辑（`src/sampler.cpp`）**，
+  `IntelPowerMSR.kext` 驱动完全未变（ABI `0x00020000`）。
+- 已在用 0.2.0 驱动的用户：**只需替换 App**，无需更换驱动、无需重启。
 
 ## 界面截图
 
@@ -76,18 +45,19 @@ Xeon 等数据中心 CPU 不在支持范围。
 
 | 文件 | 内容 |
 |---|---|
-| `IntelPowerMonitor-0.2.0-src.tar.gz` | 完整源码：核心库、CLI、kext 驱动、SwiftUI App、构建与安装脚本、文档 |
-| `IntelPowerMonitor-0.2.0-macos-x86_64.zip` | 编译产物：`IntelPowerMonitor.app`、`IntelPowerMSR.kext`、`ipm-cli`、`libipmcore.a` |
+| `IntelPowerMonitor-0.2.1-src.tar.gz` | 完整源码：核心库、CLI、kext 驱动、SwiftUI App、构建与安装脚本、文档 |
+| `IntelPowerMonitor-0.2.1-macos-x86_64.zip` | 编译产物：`IntelPowerMonitor.app`、`IntelPowerMSR.kext`、`ipm-cli`、`libipmcore.a` |
 | `SHA256SUMS` / `MANIFEST.txt` | 校验和与完整文件清单 |
 
 ## 安装（Hackintosh / OpenCore）
 
-1. 把 `IntelPowerMSR.kext`（**必须 0.2.0**，与 App 配套）放进 `EFI/OC/Kexts/`，
+1. 把 `IntelPowerMSR.kext`（0.2.0 / 0.2.1 通用，驱动未变）放进 `EFI/OC/Kexts/`，
    在 `config.plist → Kernel → Add` 里加一条启用项
    （`BundlePath: IntelPowerMSR.kext`、`ExecutablePath: Contents/MacOS/IntelPowerMSR`、
-   `PlistPath: Contents/Info.plist`、`Enabled: true`），重启。
+   `PlistPath: Contents/Info.plist`、`Enabled: true`），重启。已在用 0.2.0 驱动可跳过。
 2. 把 `IntelPowerMonitor.app` 拖进 `/Applications`。
-3. 验证：`kmutil showloaded | grep -i intelpowermsr`，然后 `ipm-cli -b kext --info`。
+3. 验证：`kmutil showloaded | grep -i intelpowermsr`，然后
+   `ipm-cli --json -n 1`（12700H 上应为 `p_cores=6, e_cores=8, threads=20`）。
 
 **不要把 kext 装进 `/Library/Extensions`。** OpenCore 在启动时把它注入内核集合，
 这条路径不需要签名；走 L/E 则要求签名、`root:wheel`、重建内核缓存与用户批准，
@@ -105,9 +75,8 @@ Xeon 等数据中心 CPU 不在支持范围。
 ## 验证状态
 
 `make all` + `bash scripts/verify.sh` 全部自检通过（39 项）。
-已在 i7-12700H 真机（OpenCore 引导）完成实地验证：kext 0.2.0 开机加载、
-逐核 IPC 正常、瞬时频率稳定在 3.7–4.4 GHz、sysctl 封装功耗读数正确、
-依赖 sysctl 的第三方控制中心功耗显示正常。
+已在 i7-12700H 真机（OpenCore 引导）验证：P/E 分组恢复正确
+（`p_cores=6 / e_cores=8 / threads=20`），逐核 IPC、频率、功耗读数正常。
 
 ## 校验和
 
@@ -132,64 +101,29 @@ Real-time monitoring of Intel **client** CPU power, load, frequency and temperat
 Covers **7th Gen Core (Kaby Lake) through the latest generations** on macOS
 (Hackintosh / OpenCore, x86_64). Xeon / data-center CPUs are not supported.
 
-## What's new in 0.2.0
+## What's new in 0.2.1
 
-### 1. IPC moves into the kernel driver (password-free, on demand)
+### Fixed: hybrid P/E core grouping
 
-- `IntelPowerMSR.kext 0.2.0` computes **IPC (instructions per cycle) in the kernel**
-  from the two architectural fixed counters (`INST_RETIRED.ANY 0x309` /
-  `CPU_CLK_UNHALTED.CORE 0x30A`); the app and CLI both expose per-core IPC.
-- Counters are **armed only while sampling** and restored immediately on stop.
-  Strictly read-only: no PMIs, no CPU behaviour configuration is touched.
-- Works as a normal user, **no sudo required**.
+- On 12th-gen (Alder Lake) and later hybrid parts, the per-core page could
+  mis-group threads: an i7-12700H was observed showing **19 P-core threads +
+  1 E-core thread** instead of the correct **6 P-cores (12 threads) + 8 E-cores**.
+- Root cause: per-core CPUID.1AH (core type) reads on macOS rely on thread
+  affinity, which is only a scheduling hint. Garbage splits where "both types
+  are present and the counts sum to the thread total" (e.g. 19P+1E) slipped
+  past the old plausibility check.
+- Fix: the expected P-thread count for known CPU models is now checked first
+  (12700H = 12, 13700H = 12, 13980HX = 16, etc.); a mismatch forces the
+  heuristic fallback. Unknown models require an even P-thread count (every
+  current hybrid client P core is SMT). The `IPM_TOPOLOGY_P` environment
+  override is preserved.
 
-### 2. CPU support extended: 7th gen → latest
+### Upgrade notes
 
-- The CPU database now spans Kaby Lake / Coffee Lake / Comet Lake / Ice Lake /
-  Tiger Lake / Rocket Lake through 12th-gen-and-later hybrid parts, with correct
-  topology and MSR support sets per model.
-- The kext whitelist is extended accordingly; desktop models disable PKG C8/C9/C10
-  (mobile only).
-
-### 3. C-state residency adapts to the CPU
-
-- The kext reports a `cstate_valid` bitmask; the UI builds the residency rows from
-  what this CPU actually supports. Mobile parts automatically gain
-  **PKG C8 / C9 / C10**.
-- Unsupported states no longer show a misleading 0% — they simply don't appear.
-
-### 4. Package power math fixed (the important one)
-
-- Power conversion is now **pure 64-bit integer arithmetic**. A previous build used
-  a 128-bit division, which emitted a call to `___udivti3` — a symbol the kernel
-  does not export — so the kext failed to link at boot and was silently dropped,
-  leaving both this app and sysctl-based third-party tools (e.g. ROG control
-  centers) without data.
-- Fixed the `pkg_mw=0` caused by the sysctl handler's "probe size + return data"
-  double call: results are now cached and sampling rate-limited, so both calls
-  return the same real reading.
-- The sysctl text format is **additive only** (`tctl=... pkg_mw=...` stay forever;
-  new diagnostic fields may appear), so existing downstream consumers keep working.
-
-### 5. Instantaneous frequency clamping (no more ghost frequencies)
-
-- Right after wake, `IA32_PERF_STATUS` can return garbage ratios (e.g. 8.7 GHz).
-  The maximum turbo ratio is now read from `TURBO_RATIO_LIMIT 0x1AD` and applied as
-  a clamp to instant / effective / per-core frequency, keeping everything within
-  physically possible range.
-
-### 6. App ↔ kext version handshake
-
-- The kext embeds an ABI version (`IPM_KEXT_VERSION`); the app verifies it on
-  connect and reports a clean "driver version mismatch" error instead of crashing
-  or showing fake data.
-- **App and kext versions are locked together (both 0.2.0)** — upgrade them as a pair.
-
-### 7. UI and experience
-
-- The per-core page shows **IPC only**; the L2 label (no data source yet) is removed.
-- Sampling interval 1 / 2 / 5 s (default 2 s); menu-bar resident readouts.
-- Theme follows the system appearance; Chinese / English packs switch live.
+- This release **only changes user-space sampling (`src/sampler.cpp`)**;
+  the `IntelPowerMSR.kext` driver is unchanged (ABI `0x00020000`).
+- If you already run the 0.2.0 driver: **replace the app only** — no driver
+  swap, no reboot needed.
 
 ## Screenshots
 
@@ -210,18 +144,20 @@ Screenshots 08 / 09 are **real i7-12700H readings** (kext loaded, not simulated)
 
 | File | Contents |
 |---|---|
-| `IntelPowerMonitor-0.2.0-src.tar.gz` | Full source: core library, CLI, kext driver, SwiftUI app, build/install scripts, docs |
-| `IntelPowerMonitor-0.2.0-macos-x86_64.zip` | Compiled app, kext, `ipm-cli`, `libipmcore.a` |
+| `IntelPowerMonitor-0.2.1-src.tar.gz` | Full source: core library, CLI, kext driver, SwiftUI app, build/install scripts, docs |
+| `IntelPowerMonitor-0.2.1-macos-x86_64.zip` | Compiled app, kext, `ipm-cli`, `libipmcore.a` |
 | `SHA256SUMS` / `MANIFEST.txt` | Checksums and full archive listing |
 
 ## Install (Hackintosh / OpenCore)
 
-1. Copy `IntelPowerMSR.kext` (**must be 0.2.0**, paired with the app) to
-   `EFI/OC/Kexts/` and add an enabled entry under `config.plist → Kernel → Add`
-   (`BundlePath: IntelPowerMSR.kext`, `ExecutablePath: Contents/MacOS/IntelPowerMSR`,
-   `PlistPath: Contents/Info.plist`, `Enabled: true`). Reboot.
+1. Copy `IntelPowerMSR.kext` (0.2.0 / 0.2.1 interchangeable — the driver is
+   unchanged) to `EFI/OC/Kexts/` and add an enabled entry under
+   `config.plist → Kernel → Add` (`BundlePath: IntelPowerMSR.kext`,
+   `ExecutablePath: Contents/MacOS/IntelPowerMSR`, `PlistPath: Contents/Info.plist`,
+   `Enabled: true`). Reboot. Skip if the 0.2.0 driver is already installed.
 2. Put `IntelPowerMonitor.app` in `/Applications`.
-3. Verify with `kmutil showloaded | grep -i intelpowermsr` and `ipm-cli -b kext --info`.
+3. Verify with `kmutil showloaded | grep -i intelpowermsr`, then
+   `ipm-cli --json -n 1` (expect `p_cores=6, e_cores=8, threads=20` on a 12700H).
 
 **Do not install the kext into `/Library/Extensions`.** OpenCore injects it into the
 kernel collection at boot, which needs no signature; the L/E path would demand a
@@ -240,9 +176,8 @@ signature, `root:wheel`, a kernel-cache rebuild and user approval. See
 ## Verification
 
 `make all` + `bash scripts/verify.sh` — all 39 self-checks pass. Field-verified on an
-i7-12700H (OpenCore boot): kext 0.2.0 loads at boot, per-core IPC works, instant
-frequency stays within 3.7–4.4 GHz, sysctl package power reads correctly, and a
-sysctl-based third-party control center displays power properly.
+i7-12700H (OpenCore boot): the P/E grouping is correct again
+(`p_cores=6 / e_cores=8 / threads=20`); per-core IPC, frequency and power read as before.
 
 ## Checksums
 

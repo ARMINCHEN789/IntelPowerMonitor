@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define IPM_VERSION_STRING "0.2.0"
+#define IPM_VERSION_STRING "0.2.1"
 
 // Maximum logical CPUs carried in a single sample (covers current client parts).
 #define IPM_MAX_CORES 64
